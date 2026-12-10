@@ -42,3 +42,19 @@ export class RateLimiter {
     for (const [k, e] of this.map) if (now - e.start >= this.windowMs) this.map.delete(k);
   }
 }
+
+/**
+ * The unit a per-address limit counts against: the IPv4 address itself, or the /64 network of an
+ * IPv6 address (one home or phone usually holds a whole /64, so counting single addresses is no limit).
+ */
+export function ipBucket(ip) {
+  let a = String(ip || '').trim().toLowerCase().split('%')[0];
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (mapped) a = mapped[1];
+  if (!a.includes(':')) return a;
+  const [head, tail] = a.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail === undefined ? [] : (tail ? tail.split(':') : []);
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return `${groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
+}

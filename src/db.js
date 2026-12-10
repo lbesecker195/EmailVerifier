@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS lookups (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lookups_email ON lookups(email);
+
+-- Uses of the no-key check form, per hashed client address (IPv6: per /64) per UTC day.
+CREATE TABLE IF NOT EXISTS try_usage (
+  client TEXT NOT NULL,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (client, day)
+);
 CREATE INDEX IF NOT EXISTS lookups_account ON lookups(account_id, created_at);
 
 -- Names and companies sent with an address on the free endpoint.
@@ -116,8 +124,13 @@ export function openDb(file) {
     getTopup: db.prepare('SELECT * FROM topups WHERE session_id = ?'),
     pendingTopups: db.prepare("SELECT * FROM topups WHERE account_id = ? AND status = 'pending' AND created_at > ? ORDER BY created_at DESC LIMIT 5"),
     allPendingTopups: db.prepare("SELECT * FROM topups WHERE status = 'pending' AND created_at > ? ORDER BY created_at LIMIT 200"),
+    tryUse: db.prepare('INSERT INTO try_usage (client, day, count) VALUES (?, ?, 1) ON CONFLICT (client, day) DO UPDATE SET count = count + 1 WHERE count < ?'),
+    tryCount: db.prepare('SELECT count FROM try_usage WHERE client = ? AND day = ?'),
+    tryPrune: db.prepare('DELETE FROM try_usage WHERE day < ?'),
     markCredited: db.prepare("UPDATE topups SET status = 'credited', credited_at = ?, amount_micro = ? WHERE session_id = ? AND status = 'pending'"),
   };
+
+  let lastTryDay = null;
 
   function tx(fn) {
     db.exec('BEGIN IMMEDIATE');
@@ -173,6 +186,12 @@ export function openDb(file) {
     topup: (sessionId) => q.getTopup.get(sessionId) || null,
     pendingTopups: (accountId, sinceIso) => q.pendingTopups.all(accountId, sinceIso),
     allPendingTopups: (sinceIso) => q.allPendingTopups.all(sinceIso),
+    /** Count one use of the check form; false (and nothing counted) once `max` is reached that day. */
+    tryUse(client, day, max) {
+      if (day !== lastTryDay) { q.tryPrune.run(day); lastTryDay = day; }
+      return q.tryUse.run(client, day, max).changes === 1;
+    },
+    tryCount: (client, day) => q.tryCount.get(client, day)?.count ?? 0,
     /** Credit a paid top-up exactly once, however many times it is reported. */
     creditTopup(sessionId, amountMicro) {
       return tx(() => {

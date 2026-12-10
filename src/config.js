@@ -35,6 +35,8 @@ export function loadConfig(env = process.env) {
     // Abuse limits.
     perKeyPerMinute: Number(env.PER_KEY_PER_MINUTE || 120),
     keysPerIpPerHour: Number(env.KEYS_PER_IP_PER_HOUR || 5),
+    // The no-key check form on the home page: this many checks per IP address (IPv6: per /64) per UTC day.
+    tryPerIpPerDay: Number(env.TRY_PER_IP_PER_DAY || 5),
 
     ssaUid: env.SSA_UID || '',
     ssaUrl: (env.SSA_URL || 'https://seriouslysimpleanalytics.com').replace(/\/$/, ''),

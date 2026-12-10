@@ -22,7 +22,14 @@ th{font-weight:600}td code{white-space:nowrap}
 form.key{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}form.key select{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
 form.key input{flex:1 1 220px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
 form.key button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
-#key-out{display:none}footer{max-width:780px;margin:0 auto;padding:24px 16px 40px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line)}
+#key-out{display:none}form.key button:disabled{opacity:.6;cursor:wait}
+.note{color:var(--muted);font-size:.9rem;margin:-4px 0 12px}
+.verdict{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:0 0 20px}.verdict table{margin:4px 0 8px}
+.v-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.v-email{font-weight:600;word-break:break-all}
+.v-badge{padding:3px 10px;border-radius:999px;font-weight:700;font-size:.9rem;background:var(--code)}
+.v-badge.deliverable{background:#0f6e56;color:#fff}.v-badge.undeliverable{background:#b42318;color:#fff}
+.v-badge.accept_all{background:#b54708;color:#fff}.v-badge.unknown,.v-badge.limit{background:var(--code);color:var(--fg)}
+.verdict summary{cursor:pointer;color:var(--muted);font-size:.9rem}footer{max-width:780px;margin:0 auto;padding:24px 16px 40px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line)}
 footer a{color:var(--muted)}
 `;
 
@@ -54,6 +61,72 @@ document.getElementById('key-form').addEventListener('submit', async (e) => {
 });
 </script>`;
 
+function CHECK_FORM(config) {
+  return `
+<form class="key" id="check-form">
+  <input type="email" name="email" placeholder="jane.doe@company.com" required aria-label="Email address to check" autocomplete="off" spellcheck="false">
+  <button type="submit">Check address</button>
+</form>
+<p class="note" id="check-note">${config.tryPerIpPerDay} free checks a day, no sign-up. Nothing is sent to the address.</p>
+<div class="verdict" id="check-out" hidden>
+  <div class="v-head"><span class="v-badge" id="v-badge"></span><span class="v-email" id="v-email"></span></div>
+  <p id="v-why"></p>
+  <table id="v-checks"></table>
+  <details><summary>Raw JSON</summary><pre><code id="v-json"></code></pre></details>
+</div>
+<script>
+(() => {
+  const form = document.getElementById('check-form');
+  const out = document.getElementById('check-out');
+  const note = document.getElementById('check-note');
+  const LABEL = { deliverable: 'Deliverable', undeliverable: 'Undeliverable', accept_all: 'Accepts all mail', unknown: 'Unknown' };
+  const yn = (v) => (v === true ? 'yes' : v === false ? 'no' : 'n/a');
+  const row = (k, v) => { const tr = document.createElement('tr'); const th = document.createElement('th'); const td = document.createElement('td'); th.textContent = k; td.textContent = v; tr.append(th, td); return tr; };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true; button.textContent = 'Checking…';
+    try {
+      const res = await fetch('/v1/try', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: form.email.value.trim() }) });
+      const d = await res.json().catch(() => ({}));
+      out.hidden = false;
+      document.getElementById('v-json').textContent = JSON.stringify(d, null, 2);
+      const badge = document.getElementById('v-badge');
+      const checks = document.getElementById('v-checks');
+      checks.replaceChildren();
+      if (!res.ok) {
+        badge.className = 'v-badge limit'; badge.textContent = res.status === 429 ? 'Daily limit reached' : 'Could not check';
+        document.getElementById('v-email').textContent = '';
+        document.getElementById('v-why').textContent = d.message || 'Something went wrong. Try again shortly.';
+        if (res.status === 429) note.textContent = 'No free checks left today from this connection. Get a free API key below for more.';
+        return;
+      }
+      badge.className = 'v-badge ' + d.result; badge.textContent = LABEL[d.result] || d.result;
+      document.getElementById('v-email').textContent = d.email;
+      document.getElementById('v-why').textContent = d.explanation + (d.did_you_mean ? ' Did you mean ' + d.did_you_mean + '?' : '');
+      const c = d.checks || {};
+      checks.append(
+        row('Reason', d.reason),
+        row('Mail server', c.mx_host || 'none found'),
+        row('Catch-all domain', yn(c.catch_all)),
+        row('Disposable', yn(c.disposable)),
+        row('Role address', yn(c.role_account)),
+        row('Free provider', yn(c.free_provider)),
+      );
+      note.textContent = d.checks_left_today + ' of ' + d.limit_per_day + ' free checks left today. Need more? Get a free API key below.';
+    } catch {
+      out.hidden = false;
+      document.getElementById('v-badge').className = 'v-badge limit';
+      document.getElementById('v-badge').textContent = 'Could not check';
+      document.getElementById('v-why').textContent = 'The request did not go through. Check your connection and try again.';
+    } finally {
+      button.disabled = false; button.textContent = 'Check address';
+    }
+  });
+})();
+</script>`;
+}
+
 export function home(config) {
   const b = config.baseUrl;
   return layout(config, {
@@ -63,6 +136,8 @@ export function home(config) {
     body: `
 <h1>Is this email address real?</h1>
 <p class="lede">One HTTP call checks an address against its live mail server, without sending anything, and tells you whether mail to it would be delivered.</p>
+<h2 id="check">Check an address</h2>
+${CHECK_FORM(config)}
 <div class="cards">
   <div class="card"><div class="price">$0.00001</div><div class="what">per check, email only.<br>$1 covers 100,000 checks.</div><p><code>GET /v1/verify?email=…</code></p></div>
   <div class="card"><div class="price">Free</div><div class="what">when you also send the person's first name, last name and company.</div><p><code>POST /v1/verify/contact</code></p></div>
@@ -209,6 +284,7 @@ export function pricing(config) {
 <tr><td><code>POST /v1/verify/contact</code><br>email, first name, last name, company</td><td><strong>$0.00</strong></td><td>Free, within the rate limit</td></tr>
 <tr><td><code>GET /v1/account</code></td><td>$0.00</td><td>Balance and usage</td></tr>
 <tr><td><code>POST /v1/keys</code></td><td>$0.00</td><td>New accounts start with $${credit} of credit (once per email address)</td></tr>
+<tr><td><a href="/#check">Check form</a></td><td>$0.00</td><td>${config.tryPerIpPerDay} checks a day per connection, no key, on the home page</td></tr>
 <tr><td>Credit</td><td><strong>$${config.topupStepUsd}</strong> per step</td><td>${stepChecks(config)} checks per $${config.topupStepUsd}; buy $${config.minTopupUsd} to $${config.maxTopupUsd} at a time, by card</td></tr>
 </table>
 <h2 id="top-up">Buy credit</h2>

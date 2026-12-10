@@ -55,7 +55,7 @@ export function baseConfig(overrides = {}) {
     dbPath: ':memory:', trustProxy: false, smtpProbe: true, smtpPort: 25, heloName: 'probe.test',
     mailFrom: 'verify@probe.test', smtpTimeoutMs: 2000, smtpConcurrency: 4, smtpPerDomain: 2,
     priceMicro: 10, startingCreditMicro: 100000, topupStepUsd: 5, minTopupUsd: 5, maxTopupUsd: 500, stripeSecretKey: '',
-    perKeyPerMinute: 120, keysPerIpPerHour: 5, ssaUid: '', ssaUrl: 'https://ssa.test',
+    perKeyPerMinute: 120, keysPerIpPerHour: 5, tryPerIpPerDay: 5, ssaUid: '', ssaUrl: 'https://ssa.test',
     ...overrides,
   };
 }
