@@ -46,13 +46,24 @@ export function createStripe({ config, db, fetchImpl = globalThis.fetch }) {
     return body;
   }
 
+  const step = config.topupStepUsd;
+  const checksPerStep = Math.round((step * 1e6) / config.priceMicro);
+
+  /**
+   * One line item of $5 of credit, quantity = amount / 5. The buyer can change the quantity on
+   * Stripe's page, so the credit is read back from what was actually paid, never from the request.
+   */
   async function checkout(account, amountUsd) {
+    const quantity = Math.round(amountUsd / step);
     const session = await api('POST', 'checkout/sessions', {
       mode: 'payment',
-      'line_items[0][quantity]': '1',
+      'line_items[0][quantity]': String(quantity),
       'line_items[0][price_data][currency]': 'usd',
-      'line_items[0][price_data][unit_amount]': String(Math.round(amountUsd * 100)),
-      'line_items[0][price_data][product_data][name]': `${config.brand} credit`,
+      'line_items[0][price_data][unit_amount]': String(Math.round(step * 100)),
+      'line_items[0][price_data][product_data][name]': `${config.brand} credit: $${step} (${checksPerStep.toLocaleString('en-US')} checks)`,
+      'line_items[0][adjustable_quantity][enabled]': 'true',
+      'line_items[0][adjustable_quantity][minimum]': '1',
+      'line_items[0][adjustable_quantity][maximum]': String(Math.floor(config.maxTopupUsd / step)),
       success_url: `${config.baseUrl}/topup/return?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${config.baseUrl}/pricing`,
       client_reference_id: String(account.id),
@@ -72,21 +83,32 @@ export function createStripe({ config, db, fetchImpl = globalThis.fetch }) {
     if (!row) return { status: 'not_found' };
     if (row.status === 'credited') return { status: 'credited', row };
     const session = await api('GET', `checkout/sessions/${encodeURIComponent(sessionId)}`);
-    if (session.payment_status === 'paid' && session.metadata?.app === APP && String(session.metadata?.account_id) === String(row.account_id)) {
-      db.creditTopup(sessionId);
+    const ours = session.metadata?.app === APP && String(session.metadata?.account_id) === String(row.account_id);
+    if (session.payment_status === 'paid' && ours && session.currency === 'usd' && Number.isInteger(session.amount_subtotal)) {
+      // Cents to micro-USD: what the buyer paid for, after any quantity change on Stripe's page.
+      db.creditTopup(sessionId, session.amount_subtotal * 10_000);
       return { status: 'credited', row: db.topup(sessionId) };
     }
     return { status: session.status === 'expired' ? 'expired' : 'pending', row };
   }
 
-  /** Credit any recent paid session the buyer never came back from. */
+  const settleAll = async (rows) => {
+    for (const t of rows) {
+      try { await settle(t.session_id); } catch { /* try again on the next pass */ }
+    }
+  };
+
+  /** Credit any recent paid session of this account the buyer never came back from. */
   async function reconcile(accountId) {
     if (!enabled) return;
-    const since = new Date(Date.now() - 2 * 86400_000).toISOString();
-    for (const t of db.pendingTopups(accountId, since)) {
-      try { await settle(t.session_id); } catch { /* try again next read */ }
-    }
+    await settleAll(db.pendingTopups(accountId, new Date(Date.now() - 2 * 86400_000).toISOString()));
   }
 
-  return { enabled, checkout, settle, reconcile };
+  /** The same for every account; run on a timer so a buyer who closed the tab is still credited. */
+  async function sweep() {
+    if (!enabled) return;
+    await settleAll(db.allPendingTopups(new Date(Date.now() - 86400_000).toISOString()));
+  }
+
+  return { enabled, step, checksPerStep, checkout, settle, reconcile, sweep };
 }
