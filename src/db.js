@@ -1,0 +1,185 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  key_prefix TEXT NOT NULL,
+  balance_micro INTEGER NOT NULL DEFAULT 0,
+  calls_paid INTEGER NOT NULL DEFAULT 0,
+  calls_free INTEGER NOT NULL DEFAULT 0,
+  created_ip TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS accounts_email ON accounts(email);
+
+-- Money in and out other than per-call charges: starting credit and top-ups.
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  kind TEXT NOT NULL,
+  amount_micro INTEGER NOT NULL,
+  ref TEXT UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS topups (
+  session_id TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  amount_micro INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  credited_at TEXT
+);
+
+-- Every call, kept.
+CREATE TABLE IF NOT EXISTS lookups (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER REFERENCES accounts(id),
+  endpoint TEXT NOT NULL,
+  email TEXT NOT NULL,
+  result TEXT NOT NULL,
+  reason TEXT,
+  cached INTEGER NOT NULL DEFAULT 0,
+  cost_micro INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lookups_email ON lookups(email);
+CREATE INDEX IF NOT EXISTS lookups_account ON lookups(account_id, created_at);
+
+-- Names and companies sent with an address on the free endpoint.
+CREATE TABLE IF NOT EXISTS contacts (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  company TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  result TEXT NOT NULL,
+  name_pattern TEXT,
+  company_match INTEGER,
+  account_id INTEGER REFERENCES accounts(id),
+  times_seen INTEGER NOT NULL DEFAULT 1,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  UNIQUE (email, first_name, last_name, company)
+);
+CREATE INDEX IF NOT EXISTS contacts_domain ON contacts(domain);
+
+CREATE TABLE IF NOT EXISTS email_cache (
+  email TEXT PRIMARY KEY,
+  result TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS domain_cache (
+  domain TEXT PRIMARY KEY,
+  catch_all INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+`;
+
+const now = () => new Date().toISOString();
+
+export function openDb(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(SCHEMA);
+
+  const q = {
+    insertAccount: db.prepare('INSERT INTO accounts (email, key_hash, key_prefix, balance_micro, created_ip, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    accountByHash: db.prepare('SELECT * FROM accounts WHERE key_hash = ?'),
+    accountById: db.prepare('SELECT * FROM accounts WHERE id = ?'),
+    grantedEmail: db.prepare("SELECT 1 FROM ledger l JOIN accounts a ON a.id = l.account_id WHERE a.email = ? AND l.kind = 'starting_credit' LIMIT 1"),
+    insertLedger: db.prepare('INSERT INTO ledger (account_id, kind, amount_micro, ref, created_at) VALUES (?, ?, ?, ?, ?)'),
+    credit: db.prepare('UPDATE accounts SET balance_micro = balance_micro + ? WHERE id = ?'),
+    debit: db.prepare('UPDATE accounts SET balance_micro = balance_micro - ?, calls_paid = calls_paid + 1 WHERE id = ? AND balance_micro >= ?'),
+    countFree: db.prepare('UPDATE accounts SET calls_free = calls_free + 1 WHERE id = ?'),
+    insertLookup: db.prepare('INSERT INTO lookups (account_id, endpoint, email, result, reason, cached, cost_micro, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    upsertContact: db.prepare(`INSERT INTO contacts (email, first_name, last_name, company, domain, result, name_pattern, company_match, account_id, first_seen, last_seen)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (email, first_name, last_name, company) DO UPDATE SET
+        result = excluded.result, name_pattern = excluded.name_pattern, company_match = excluded.company_match,
+        times_seen = times_seen + 1, last_seen = excluded.last_seen`),
+    getCache: db.prepare('SELECT payload FROM email_cache WHERE email = ? AND expires_at > ?'),
+    putCache: db.prepare('INSERT INTO email_cache (email, result, payload, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO UPDATE SET result = excluded.result, payload = excluded.payload, expires_at = excluded.expires_at'),
+    getDomain: db.prepare('SELECT catch_all FROM domain_cache WHERE domain = ? AND expires_at > ?'),
+    putDomain: db.prepare('INSERT INTO domain_cache (domain, catch_all, expires_at) VALUES (?, ?, ?) ON CONFLICT (domain) DO UPDATE SET catch_all = excluded.catch_all, expires_at = excluded.expires_at'),
+    insertTopup: db.prepare('INSERT INTO topups (session_id, account_id, amount_micro, created_at) VALUES (?, ?, ?, ?)'),
+    getTopup: db.prepare('SELECT * FROM topups WHERE session_id = ?'),
+    pendingTopups: db.prepare("SELECT * FROM topups WHERE account_id = ? AND status = 'pending' AND created_at > ? ORDER BY created_at DESC LIMIT 5"),
+    markCredited: db.prepare("UPDATE topups SET status = 'credited', credited_at = ? WHERE session_id = ? AND status = 'pending'"),
+  };
+
+  function tx(fn) {
+    db.exec('BEGIN IMMEDIATE');
+    try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+
+  return {
+    raw: db,
+    close: () => db.close(),
+
+    createAccount({ email, keyHash, keyPrefix, startingCredit, ip }) {
+      return tx(() => {
+        const granted = q.grantedEmail.get(email);
+        const credit = granted ? 0 : startingCredit;
+        const { lastInsertRowid } = q.insertAccount.run(email, keyHash, keyPrefix, credit, ip || null, now());
+        const id = Number(lastInsertRowid);
+        if (credit > 0) q.insertLedger.run(id, 'starting_credit', credit, null, now());
+        return q.accountById.get(id);
+      });
+    },
+    accountByKeyHash: (hash) => q.accountByHash.get(hash) || null,
+    accountById: (id) => q.accountById.get(id) || null,
+
+    /** Charge one paid call; false when the balance cannot cover it. */
+    debit: (accountId, micro) => q.debit.run(micro, accountId, micro).changes === 1,
+    countFree: (accountId) => q.countFree.run(accountId),
+
+    logLookup({ accountId, endpoint, email, result, reason, cached, costMicro }) {
+      q.insertLookup.run(accountId ?? null, endpoint, email, result, reason ?? null, cached ? 1 : 0, costMicro || 0, now());
+    },
+    saveContact({ email, firstName, lastName, company, domain, result, namePattern, companyMatch, accountId }) {
+      const t = now();
+      q.upsertContact.run(email, firstName, lastName, company, domain, result, namePattern ?? null,
+        companyMatch === null || companyMatch === undefined ? null : companyMatch ? 1 : 0, accountId ?? null, t, t);
+    },
+
+    cachedResult(email) {
+      const row = q.getCache.get(email, Date.now());
+      return row ? JSON.parse(row.payload) : null;
+    },
+    cacheResult(email, result, payload, ttlMs) {
+      q.putCache.run(email, result, JSON.stringify(payload), Date.now() + ttlMs);
+    },
+    domainCatchAll(domain) {
+      const row = q.getDomain.get(domain, Date.now());
+      return row ? row.catch_all === 1 : null;
+    },
+    cacheDomain(domain, catchAll, ttlMs) {
+      q.putDomain.run(domain, catchAll ? 1 : 0, Date.now() + ttlMs);
+    },
+
+    createTopup: (sessionId, accountId, micro) => q.insertTopup.run(sessionId, accountId, micro, now()),
+    topup: (sessionId) => q.getTopup.get(sessionId) || null,
+    pendingTopups: (accountId, sinceIso) => q.pendingTopups.all(accountId, sinceIso),
+    /** Credit a paid top-up exactly once, however many times it is reported. */
+    creditTopup(sessionId) {
+      return tx(() => {
+        const row = q.getTopup.get(sessionId);
+        if (!row || q.markCredited.run(now(), sessionId).changes !== 1) return false;
+        q.credit.run(row.amount_micro, row.account_id);
+        q.insertLedger.run(row.account_id, 'topup', row.amount_micro, sessionId, now());
+        return true;
+      });
+    },
+  };
+}

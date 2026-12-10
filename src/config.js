@@ -1,0 +1,40 @@
+import os from 'node:os';
+
+/** Every setting comes from the environment; nothing here is a secret by default. */
+export function loadConfig(env = process.env) {
+  const port = Number(env.PORT || 4050);
+  const heloName = env.PROBE_HELO || os.hostname();
+  return {
+    port,
+    host: env.HOST || '127.0.0.1',
+    baseUrl: (env.BASE_URL || `http://localhost:${port}`).replace(/\/$/, ''),
+    brand: env.BRAND_NAME || 'Email Verifier',
+    contactEmail: env.CONTACT_EMAIL || '',
+    dbPath: env.DB_PATH || './data/verifier.db',
+    // Behind nginx the client address arrives in X-Real-IP; never trust it otherwise.
+    trustProxy: env.TRUST_PROXY === '1',
+
+    // The SMTP probe. HELO should be a name whose A record and PTR agree with this host.
+    smtpProbe: env.SMTP_PROBE !== 'off',
+    smtpPort: Number(env.SMTP_PORT || 25),
+    heloName,
+    mailFrom: env.PROBE_MAIL_FROM || `verify@${heloName}`,
+    smtpTimeoutMs: Number(env.SMTP_TIMEOUT_MS || 10000),
+    smtpConcurrency: Number(env.SMTP_CONCURRENCY || 10),
+    smtpPerDomain: Number(env.SMTP_PER_DOMAIN || 2),
+
+    // Money, in micro-USD (1 USD = 1,000,000). $0.00001 is 10.
+    priceMicro: 10,
+    startingCreditMicro: Number(env.STARTING_CREDIT_MICRO ?? 100000),
+    minTopupUsd: 5,
+    maxTopupUsd: 500,
+    stripeSecretKey: env.STRIPE_SECRET_KEY || '',
+
+    // Abuse limits.
+    perKeyPerMinute: Number(env.PER_KEY_PER_MINUTE || 120),
+    keysPerIpPerHour: Number(env.KEYS_PER_IP_PER_HOUR || 5),
+
+    ssaUid: env.SSA_UID || '',
+    ssaUrl: (env.SSA_URL || 'https://seriouslysimpleanalytics.com').replace(/\/$/, ''),
+  };
+}

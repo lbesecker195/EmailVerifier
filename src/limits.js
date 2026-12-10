@@ -1,0 +1,44 @@
+/** A counting semaphore: at most `size` holders at once, the rest wait in order. */
+export class Semaphore {
+  constructor(size) { this.size = size; this.held = 0; this.queue = []; }
+  async acquire() {
+    if (this.held < this.size) { this.held++; return; }
+    await new Promise((r) => this.queue.push(r));
+  }
+  release() {
+    const next = this.queue.shift();
+    if (next) next(); else this.held--;
+  }
+  async run(fn) {
+    await this.acquire();
+    try { return await fn(); } finally { this.release(); }
+  }
+}
+
+/** One semaphore per key (an MX host), created on first use and dropped when idle. */
+export class KeyedSemaphore {
+  constructor(size) { this.size = size; this.map = new Map(); }
+  async run(key, fn) {
+    let s = this.map.get(key);
+    if (!s) { s = new Semaphore(this.size); this.map.set(key, s); }
+    try { return await s.run(fn); } finally {
+      if (s.held === 0 && s.queue.length === 0) this.map.delete(key);
+    }
+  }
+}
+
+/** Fixed-window counter: `allow(key)` is false once `limit` hits land inside `windowMs`. */
+export class RateLimiter {
+  constructor(limit, windowMs) { this.limit = limit; this.windowMs = windowMs; this.map = new Map(); }
+  allow(key, now = Date.now()) {
+    let e = this.map.get(key);
+    if (!e || now - e.start >= this.windowMs) { e = { start: now, count: 0 }; this.map.set(key, e); }
+    if (this.map.size > 50000) this.sweep(now);
+    if (e.count >= this.limit) return { ok: false, retryAfter: Math.ceil((e.start + this.windowMs - now) / 1000) };
+    e.count++;
+    return { ok: true };
+  }
+  sweep(now) {
+    for (const [k, e] of this.map) if (now - e.start >= this.windowMs) this.map.delete(k);
+  }
+}
