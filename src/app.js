@@ -167,7 +167,13 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
     if (!Number.isInteger(amount) || amount % step !== 0 || amount < config.minTopupUsd || amount > config.maxTopupUsd) {
       throw new HttpError(400, 'invalid_amount', `amount_usd must be a multiple of $${step}, from $${config.minTopupUsd} to $${config.maxTopupUsd}.`, { step_usd: step });
     }
-    const session = await stripe.checkout(acct, amount);
+    let session;
+    try {
+      session = await stripe.checkout(acct, amount);
+    } catch (err) {
+      console.error(`stripe checkout failed: ${err.message}`);
+      throw new HttpError(502, 'payment_provider_error', 'The card checkout could not be started just now. Nothing was charged; try again shortly.');
+    }
     analytics.ping('topup_started', { amount_usd: amount });
     return [201, {
       checkout_url: session.url,
