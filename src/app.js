@@ -1,6 +1,6 @@
 import { parseAddress } from './address.js';
 import { contactSignals } from './contact.js';
-import { RateLimiter } from './limits.js';
+import { RateLimiter, ipBucket } from './limits.js';
 import { newKey, hashKey, keyFrom, usd } from './billing.js';
 import * as pages from './pages.js';
 
@@ -12,7 +12,7 @@ class HttpError extends Error {
 }
 
 /** The request handler. Everything it needs is passed in, so tests build one with fakes. */
-export function createApp({ config, db, verifier, stripe, analytics }) {
+export function createApp({ config, db, verifier, stripe, analytics, clock = () => new Date() }) {
   const perKey = new RateLimiter(config.perKeyPerMinute, 60_000);
   const keyCreation = new RateLimiter(config.keysPerIpPerHour, 3600_000);
   const price = usd(config.priceMicro);
@@ -157,6 +157,27 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
     return [200, { ...answer, contact, cost_usd: 0, balance_usd: usd(balance) }, { 'X-Cost-Usd': '0.00000', 'X-Balance-Usd': usd(balance).toFixed(5) }];
   }
 
+  /** The check form on the home page: no key, a few checks a day per client address. */
+  async function tryCheck(req, params) {
+    const email = str(params, 'email');
+    if (!email) throw new HttpError(400, 'missing_email', 'Enter an address to check.');
+    const max = config.tryPerIpPerDay;
+    const client = hashKey(`try:${ipBucket(clientIp(req))}`);
+    const day = clock().toISOString().slice(0, 10);
+    const resetsAt = `${new Date(Date.parse(day) + 86400_000).toISOString().slice(0, 10)}T00:00:00Z`;
+    // A malformed address is answered without a lookup, so it does not use up a check.
+    if (parseAddress(email).ok && !db.tryUse(client, day, max)) {
+      const starting = config.startingCreditMicro;
+      throw new HttpError(429, 'daily_limit_reached', `This connection has used its ${max} free checks for today. They come back at midnight UTC. For more, get a free API key: it starts with $${(starting / 1e6).toFixed(2)} of credit, ${Math.round(starting / config.priceMicro).toLocaleString('en-US')} checks.`, {
+        limit_per_day: max, checks_left_today: 0, resets_at: resetsAt, key_url: `${config.baseUrl}/#try`,
+      });
+    }
+    const answer = await verifier.verify(email);
+    db.logLookup({ accountId: null, endpoint: 'try', email: answer.email, result: answer.result, reason: answer.reason, cached: answer.cached, costMicro: 0 });
+    analytics.ping('try', { result: answer.result });
+    return [200, { ...answer, limit_per_day: max, checks_left_today: Math.max(0, max - db.tryCount(client, day)), resets_at: resetsAt }];
+  }
+
   async function topup(req, params) {
     const acct = authenticate(req);
     if (!stripe.enabled) {
@@ -215,6 +236,7 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
     'GET /v1/verify/contact': verifyContact,
     'POST /v1/verify/contact': verifyContact,
     'POST /v1/topup': topup,
+    'POST /v1/try': tryCheck,
   };
 
   return async function handle(req, res) {
