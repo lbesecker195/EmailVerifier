@@ -21,6 +21,9 @@ server.listen(config.port, config.host, () => {
   console.log(`${config.brand} on http://${config.host}:${config.port} (base ${config.baseUrl}; smtp probe ${config.smtpProbe ? `on, helo ${config.heloName}` : 'off'}; stripe ${stripe.enabled ? 'on' : 'off'})`);
 });
 
+// Credit paid top-ups whose buyer never came back to the return page.
+if (stripe.enabled) setInterval(() => { stripe.sweep().catch(() => {}); }, 10 * 60_000).unref();
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close(() => { db.close(); process.exit(0); });

@@ -26,6 +26,8 @@ export function loadConfig(env = process.env) {
     // Money, in micro-USD (1 USD = 1,000,000). $0.00001 is 10.
     priceMicro: 10,
     startingCreditMicro: Number(env.STARTING_CREDIT_MICRO ?? 100000),
+    // Credit is sold in $5 steps, $5 to $500 a purchase.
+    topupStepUsd: 5,
     minTopupUsd: 5,
     maxTopupUsd: 500,
     stripeSecretKey: env.STRIPE_SECRET_KEY || '',

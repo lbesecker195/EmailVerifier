@@ -102,13 +102,18 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
   }
 
   async function verifyPaid(req, params) {
-    const acct = authenticate(req);
+    let acct = authenticate(req);
     limit(acct);
     const email = str(params, 'email');
     if (!email) throw new HttpError(400, 'missing_email', 'Send the address to check: ?email=jane@company.com');
+    if (acct.balance_micro < config.priceMicro && stripe.enabled) {
+      // A buyer who paid and never came back to the return page is credited here.
+      await stripe.reconcile(acct.id);
+      acct = db.accountById(acct.id);
+    }
     if (acct.balance_micro < config.priceMicro) {
-      throw new HttpError(402, 'insufficient_balance', 'The balance is below the price of one check.', {
-        balance_usd: usd(acct.balance_micro), price_usd: price, topup_url: `${config.baseUrl}/pricing#top-up`,
+      throw new HttpError(402, 'insufficient_balance', `The balance is below the price of one check. Add credit in $${config.topupStepUsd} steps: POST /v1/topup.`, {
+        balance_usd: usd(acct.balance_micro), price_usd: price, topup_step_usd: config.topupStepUsd, topup_url: `${config.baseUrl}/pricing#top-up`,
       });
     }
     const answer = await verifier.verify(email, { refresh: truthy(params.refresh) });
@@ -157,13 +162,27 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
     if (!stripe.enabled) {
       throw new HttpError(503, 'topups_unavailable', `Card top-ups are not switched on yet.${config.contactEmail ? ` Write to ${config.contactEmail}.` : ''}`);
     }
-    const amount = Number(params.amount_usd ?? 10);
-    if (!Number.isFinite(amount) || amount < config.minTopupUsd || amount > config.maxTopupUsd || Math.round(amount * 100) !== amount * 100) {
-      throw new HttpError(400, 'invalid_amount', `amount_usd must be between ${config.minTopupUsd} and ${config.maxTopupUsd}, in cents at most.`);
+    const step = config.topupStepUsd;
+    const amount = Number(params.amount_usd ?? step);
+    if (!Number.isInteger(amount) || amount % step !== 0 || amount < config.minTopupUsd || amount > config.maxTopupUsd) {
+      throw new HttpError(400, 'invalid_amount', `amount_usd must be a multiple of $${step}, from $${config.minTopupUsd} to $${config.maxTopupUsd}.`, { step_usd: step });
     }
-    const session = await stripe.checkout(acct, amount);
+    let session;
+    try {
+      session = await stripe.checkout(acct, amount);
+    } catch (err) {
+      console.error(`stripe checkout failed: ${err.message}`);
+      throw new HttpError(502, 'payment_provider_error', 'The card checkout could not be started just now. Nothing was charged; try again shortly.');
+    }
     analytics.ping('topup_started', { amount_usd: amount });
-    return [201, { checkout_url: session.url, session_id: session.id, amount_usd: amount, status_url: `${config.baseUrl}/v1/topup/${session.id}` }];
+    return [201, {
+      checkout_url: session.url,
+      session_id: session.id,
+      amount_usd: amount,
+      checks: (amount / step) * stripe.checksPerStep,
+      note: `Credit is sold in $${step} steps of ${stripe.checksPerStep.toLocaleString('en-US')} checks; the quantity can be changed on the checkout page. The balance is credited with what is paid.`,
+      status_url: `${config.baseUrl}/v1/topup/${session.id}`,
+    }];
   }
 
   async function topupStatus(req, sessionId) {
@@ -180,7 +199,8 @@ export function createApp({ config, db, verifier, stripe, analytics }) {
     try { r = await stripe.settle(sessionId); } catch { r = { status: 'error' }; }
     if (r.status === 'credited') {
       analytics.ping('topup_credited', { amount_usd: usd(r.row.amount_micro) });
-      return pages.message(config, 'Top-up received', `<p>${pages.h(`$${usd(r.row.amount_micro).toFixed(2)}`)} was added to your balance. Check it with <code>GET /v1/account</code>.</p>`);
+      const checks = Math.round(r.row.amount_micro / config.priceMicro).toLocaleString('en-US');
+      return pages.message(config, 'Top-up received', `<p>${pages.h(`$${usd(r.row.amount_micro).toFixed(2)}`)} (${checks} checks) was added to your balance. Check it with <code>GET /v1/account</code>.</p>`);
     }
     return pages.message(config, 'Top-up pending', '<p>The payment has not cleared yet. Your balance is credited automatically once it does; reading <code>GET /v1/account</code> also checks.</p>');
   }

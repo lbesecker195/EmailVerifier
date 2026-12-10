@@ -19,7 +19,8 @@ pre{background:var(--code);padding:14px 16px;border-radius:8px;overflow-x:auto}p
 .card .price{font-size:1.6rem;font-weight:700}.card .what{color:var(--muted);font-size:.95rem}
 table{width:100%;border-collapse:collapse;margin:12px 0;font-size:.95rem}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:600}td code{white-space:nowrap}
-form.key{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}form.key input{flex:1 1 220px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
+form.key{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}form.key select{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
+form.key input{flex:1 1 220px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
 form.key button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
 #key-out{display:none}footer{max-width:780px;margin:0 auto;padding:24px 16px 40px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line)}
 footer a{color:var(--muted)}
@@ -146,11 +147,13 @@ export function docs(config) {
 <tr><td><code>cost_usd</code>, <code>balance_usd</code></td><td>What this call cost and what is left. Also in the <code>X-Cost-Usd</code> and <code>X-Balance-Usd</code> headers</td></tr></table>
 
 <h2 id="topup">Top up</h2>
-<p><code>POST /v1/topup</code> with <code>{"amount_usd": 10}</code> (between $${config.minTopupUsd} and $${config.maxTopupUsd}) returns a card <code>checkout_url</code>. The balance is credited when the payment clears; <code>GET /v1/topup/&lt;session_id&gt;</code> reports its status.</p>
+<p>Credit is sold in $${config.topupStepUsd} steps; each $${config.topupStepUsd} is ${stepChecks(config)} checks. <code>POST /v1/topup</code> with <code>{"amount_usd": 15}</code> (a multiple of $${config.topupStepUsd}, from $${config.minTopupUsd} to $${config.maxTopupUsd}) returns a card <code>checkout_url</code>; the quantity can still be changed on that page. The balance is credited with what was paid once the payment clears, and <code>GET /v1/topup/&lt;session_id&gt;</code> reports its status. People can also buy on the <a href="/pricing#top-up">pricing page</a>.</p>
+<pre><code>curl -X POST ${b}/v1/topup -H "X-Api-Key: $KEY" -H "Content-Type: application/json" -d '{"amount_usd": 5}'</code></pre>
+<pre><code>{ "checkout_url": "https://checkout.stripe.com/c/pay/…", "session_id": "cs_live_…", "amount_usd": 5, "checks": ${stepChecks(config)} }</code></pre>
 
 <h2 id="errors">Errors</h2>
 <table><tr><th>Status</th><th><code>error</code></th><th>When</th></tr>
-<tr><td>400</td><td><code>missing_email</code>, <code>missing_fields</code>, <code>invalid_email</code>, <code>invalid_parameter</code>, <code>invalid_json</code></td><td>The request is incomplete. Never charged</td></tr>
+<tr><td>400</td><td><code>missing_email</code>, <code>missing_fields</code>, <code>invalid_email</code>, <code>invalid_parameter</code>, <code>invalid_json</code>, <code>invalid_amount</code></td><td>The request is incomplete. Never charged</td></tr>
 <tr><td>401</td><td><code>missing_api_key</code>, <code>invalid_api_key</code></td><td>No key, or not a valid one</td></tr>
 <tr><td>402</td><td><code>insufficient_balance</code></td><td>The balance is below $0.00001. The body carries <code>topup_url</code></td></tr>
 <tr><td>429</td><td><code>rate_limited</code></td><td>Over the limit; wait <code>Retry-After</code> seconds</td></tr></table>
@@ -158,6 +161,37 @@ export function docs(config) {
 <h2 id="limits">Limits</h2>
 <p>${config.perKeyPerMinute} requests a minute per key on the verify endpoints, ${config.keysPerIpPerHour} new keys an hour per IP address. A check usually answers in 1 to 5 seconds and gives up on a silent mail server after about 20 seconds; a cached verdict answers at once.</p>`,
   });
+}
+
+const stepChecks = (config) => Math.round((config.topupStepUsd * 1e6) / config.priceMicro).toLocaleString('en-US');
+
+function BUY_FORM(config) {
+  const step = config.topupStepUsd;
+  const options = [1, 2, 3, 4, 5, 10, 20, 50, 100]
+    .map((n) => n * step)
+    .filter((usd) => usd <= config.maxTopupUsd)
+    .map((usd) => `<option value="${usd}"${usd === step ? ' selected' : ''}>$${usd}: ${Math.round((usd * 1e6) / config.priceMicro).toLocaleString('en-US')} checks</option>`)
+    .join('');
+  return `
+<form class="key" id="buy-form">
+  <input name="key" placeholder="Your API key (ev_…)" required aria-label="API key" autocomplete="off" spellcheck="false">
+  <select name="amount" aria-label="Amount">${options}</select>
+  <button type="submit">Buy credit</button>
+</form>
+<p id="buy-error" role="alert" style="color:#b42318;display:none"></p>
+<p class="what" style="color:var(--muted);font-size:.9rem">No key yet? <a href="/#try">Get one free</a>, then come back.</p>
+<script>
+document.getElementById('buy-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('buy-error');
+  err.style.display = 'none';
+  const res = await fetch('/v1/topup', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': e.target.key.value.trim() }, body: JSON.stringify({ amount_usd: Number(e.target.amount.value) }) });
+  const body = await res.json().catch(() => ({}));
+  if (res.ok && body.checkout_url) { window.location.href = body.checkout_url; return; }
+  err.textContent = body.message || 'Could not start the checkout.';
+  err.style.display = 'block';
+});
+</script>`;
 }
 
 export function pricing(config) {
@@ -168,16 +202,19 @@ export function pricing(config) {
     path: '/pricing',
     body: `
 <h1>Pricing</h1>
-<p class="lede">Pay as you go. No plan, no subscription, no minimum besides the top-up.</p>
+<p class="lede">Pay as you go, in $${config.topupStepUsd} steps. No plan, no subscription.</p>
 <table>
 <tr><th>Endpoint</th><th>Price</th><th>Notes</th></tr>
 <tr><td><code>GET /v1/verify</code><br>email only</td><td><strong>$0.00001</strong> per check</td><td>$1 = 100,000 checks. Charged per verdict: an <code>unknown</code> answer is free</td></tr>
 <tr><td><code>POST /v1/verify/contact</code><br>email, first name, last name, company</td><td><strong>$0.00</strong></td><td>Free, within the rate limit</td></tr>
 <tr><td><code>GET /v1/account</code></td><td>$0.00</td><td>Balance and usage</td></tr>
 <tr><td><code>POST /v1/keys</code></td><td>$0.00</td><td>New accounts start with $${credit} of credit (once per email address)</td></tr>
+<tr><td>Credit</td><td><strong>$${config.topupStepUsd}</strong> per step</td><td>${stepChecks(config)} checks per $${config.topupStepUsd}; buy $${config.minTopupUsd} to $${config.maxTopupUsd} at a time, by card</td></tr>
 </table>
-<h2 id="top-up">Top up</h2>
-<p>Add credit by card in steps of $${config.minTopupUsd} to $${config.maxTopupUsd}: <code>POST /v1/topup</code> with <code>{"amount_usd": 10}</code> returns a checkout link. Credit does not expire. All sales are final; see the <a href="/terms">terms</a>.</p>
+<h2 id="top-up">Buy credit</h2>
+<p>Credit is sold in $${config.topupStepUsd} steps: each $${config.topupStepUsd} is <strong>${stepChecks(config)} checks</strong>, up to $${config.maxTopupUsd} at a time. Pay by card; the balance is credited as soon as the payment clears. Credit does not expire. All sales are final; see the <a href="/terms">terms</a>.</p>
+${BUY_FORM(config)}
+<p>From code: <code>POST /v1/topup</code> with <code>{"amount_usd": 5}</code> returns a checkout link (see the <a href="/docs#topup">docs</a>).</p>
 <p>Prices effective 2026-12-09. This page is the price list of record.</p>`,
   });
 }
@@ -260,7 +297,7 @@ Send to \`deliverable\`. Never send to \`undeliverable\`. \`accept_all\` cannot 
 ## Other endpoints
 
 - \`GET /v1/account\`: balance and usage (free). 401 for an invalid key.
-- \`POST /v1/topup\` {"amount_usd": 10}: card checkout link to add credit.
+- \`POST /v1/topup\` {"amount_usd": 5}: card checkout link to add credit. Sold in $${config.topupStepUsd} steps (${stepChecks(config)} checks each), up to $${config.maxTopupUsd}.
 
 ## Errors
 
@@ -374,8 +411,8 @@ export function openapi(config) {
       },
       '/v1/topup': {
         post: {
-          operationId: 'createTopup', summary: 'Start a card top-up',
-          requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { amount_usd: { type: 'number', minimum: config.minTopupUsd, maximum: config.maxTopupUsd, default: 10 } } } } } },
+          operationId: 'createTopup', summary: 'Start a card top-up, in $5 steps',
+          requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { amount_usd: { type: 'integer', multipleOf: config.topupStepUsd, minimum: config.minTopupUsd, maximum: config.maxTopupUsd, default: config.topupStepUsd } } } } } },
           responses: { 201: { description: 'checkout_url to pay at.' }, 503: { description: 'Top-ups not enabled.' } },
         },
       },

@@ -115,7 +115,8 @@ export function openDb(file) {
     insertTopup: db.prepare('INSERT INTO topups (session_id, account_id, amount_micro, created_at) VALUES (?, ?, ?, ?)'),
     getTopup: db.prepare('SELECT * FROM topups WHERE session_id = ?'),
     pendingTopups: db.prepare("SELECT * FROM topups WHERE account_id = ? AND status = 'pending' AND created_at > ? ORDER BY created_at DESC LIMIT 5"),
-    markCredited: db.prepare("UPDATE topups SET status = 'credited', credited_at = ? WHERE session_id = ? AND status = 'pending'"),
+    allPendingTopups: db.prepare("SELECT * FROM topups WHERE status = 'pending' AND created_at > ? ORDER BY created_at LIMIT 200"),
+    markCredited: db.prepare("UPDATE topups SET status = 'credited', credited_at = ?, amount_micro = ? WHERE session_id = ? AND status = 'pending'"),
   };
 
   function tx(fn) {
@@ -171,13 +172,14 @@ export function openDb(file) {
     createTopup: (sessionId, accountId, micro) => q.insertTopup.run(sessionId, accountId, micro, now()),
     topup: (sessionId) => q.getTopup.get(sessionId) || null,
     pendingTopups: (accountId, sinceIso) => q.pendingTopups.all(accountId, sinceIso),
+    allPendingTopups: (sinceIso) => q.allPendingTopups.all(sinceIso),
     /** Credit a paid top-up exactly once, however many times it is reported. */
-    creditTopup(sessionId) {
+    creditTopup(sessionId, amountMicro) {
       return tx(() => {
         const row = q.getTopup.get(sessionId);
-        if (!row || q.markCredited.run(now(), sessionId).changes !== 1) return false;
-        q.credit.run(row.amount_micro, row.account_id);
-        q.insertLedger.run(row.account_id, 'topup', row.amount_micro, sessionId, now());
+        if (!row || q.markCredited.run(now(), amountMicro, sessionId).changes !== 1) return false;
+        q.credit.run(amountMicro, row.account_id);
+        q.insertLedger.run(row.account_id, 'topup', amountMicro, sessionId, now());
         return true;
       });
     },
