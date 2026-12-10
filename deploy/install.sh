@@ -69,7 +69,7 @@ HOST=127.0.0.1
 BASE_URL=$scheme://$DOMAIN
 DB_PATH=$DATA_DIR/verifier.db
 TRUST_PROXY=1
-BRAND_NAME=Email Verifier
+BRAND_NAME="Email Verifier"
 CONTACT_EMAIL=
 # The SMTP probe introduces itself with HELO; use the name this IP's PTR record gives.
 PROBE_HELO=${helo:-$DOMAIN}
