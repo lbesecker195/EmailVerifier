@@ -1,0 +1,35 @@
+# systemd unit for the email verifier. Installed by deploy/install.sh; edit here, not in /etc.
+[Unit]
+Description=Email verifier API (deliverability checks)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=verifier
+Group=verifier
+WorkingDirectory=/var/www/HoneyTrap/EmailVerifier
+EnvironmentFile=/etc/email-verifier.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server.js
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=email-verifier
+# A shared box with little memory: cap this app so a leak cannot take the others down.
+MemoryMax=200M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/email-verifier
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

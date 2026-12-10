@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "email-verifier",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server.js"],
+      "port": 4050,
+      "env": { "PORT": "4050", "DB_PATH": "./data/dev.db" }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "email-verifier",
+  "version": "0.1.0",
+  "description": "A small JSON API that checks whether an email address is deliverable: syntax, DNS/MX, and a live SMTP mailbox probe with catch-all detection.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  },
+  "license": "Apache-2.0"
+}
