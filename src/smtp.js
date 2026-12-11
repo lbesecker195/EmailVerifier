@@ -24,16 +24,16 @@ export function catchAllFrom({ code, enhanced, text = '' }) {
 }
 
 /**
- * One SMTP conversation with one MX host: EHLO, STARTTLS when offered, MAIL FROM,
+ * One SMTP conversation with one MX host: EHLO, STARTTLS if `encrypt` and offered, MAIL FROM,
  * RCPT TO the address, RCPT TO a made-up address at the same domain (the catch-all
  * test), QUIT. Nothing is ever sent: the conversation ends before DATA.
  *
  * Resolves to:
- *   { stage, code, enhanced, text, rcpt, catchAll, tls }
+ *   { stage, code, enhanced, text, rcpt, catchAll, tls, canEncrypt }
  * where `stage` is the step the conversation reached ('connect' | 'greeting' | 'ehlo' |
  * 'mail' | 'rcpt' | 'done') and `rcpt` is the reply to the real address, if one came.
  */
-export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000, connectTimeoutMs = 5000, catchAllCheck = true }) {
+export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000, connectTimeoutMs = 5000, catchAllCheck = true, encrypt = false }) {
   return new Promise((resolve) => {
     // IPv4 always: HELO and SPF name the IPv4 address, and a greylisting server only lets a
     // retry through from the address it turned away the first time.
@@ -44,6 +44,7 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
     let replies = []; // answered before anyone asked: pipelined replies share a packet
     let finished = false;
     let usedTls = false;
+    let canEncrypt = false;
     let stage = 'connect';
     let rcptReply = null;
     const deadline = setTimeout(() => finish({ stage, code: 0, text: 'timeout' }), timeoutMs);
@@ -57,8 +58,8 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
       try { socket.end('QUIT\r\n'); } catch { /* already gone */ }
       setTimeout(() => socket.destroy(), 250).unref();
       // A timeout during the catch-all test still has the answer about the real address.
-      if (rcptReply && result.stage === 'rcpt') resolve({ tls: usedTls, stage: 'done', ...rcptReply, rcpt: rcptReply, catchAll: null });
-      else resolve({ tls: usedTls, ...result });
+      if (rcptReply && result.stage === 'rcpt') resolve({ tls: usedTls, canEncrypt, stage: 'done', ...rcptReply, rcpt: rcptReply, catchAll: null });
+      else resolve({ tls: usedTls, canEncrypt, ...result });
     }
 
     function onData(chunk) {
@@ -100,7 +101,8 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
         if (ehlo.code !== 250) return finish({ stage, ...ehlo });
       }
 
-      if (/^STARTTLS$/im.test(ehlo.text)) {
+      canEncrypt = /^STARTTLS$/im.test(ehlo.text);
+      if (encrypt && canEncrypt) {
         const ready = await send('STARTTLS');
         if (ready.code === 220) {
           socket.removeAllListeners('data');
@@ -151,6 +153,19 @@ export function parseReply(lines) {
 
 const NOT_FOUND_WORDS = /(user unknown|unknown user|no such (user|mailbox|recipient)|does not exist|doesn't exist|not exist|recipient (address )?rejected|invalid (recipient|mailbox|address)|mailbox (unavailable|not found|does not)|address rejected|no mailbox|not a valid|unrouteable|unroutable|recipientnotfound|account (is )?(disabled|inactive)|user not found|undeliverable address|no such address|addressee unknown|this user doesn't have)/i;
 const POLICY_WORDS = /(spamhaus|block(ed|list)|blacklist|reputation|policy|denied|not allowed|rbl|banned|rejected due to|client host|too many|rate limit|try again later|access denied|relay)/i;
+
+const WANTS_TLS = /starttls|\btls\b|encrypt/i;
+
+/**
+ * Whether an unencrypted conversation failed in a way an encrypted one might not: it was cut short,
+ * or the reply mentions encryption. Any other refusal comes out the same either way, so asking
+ * twice would only annoy a server that already dislikes us.
+ */
+export function worthEncrypting(r) {
+  if (r.tls || !r.canEncrypt || r.text === 'timeout') return false;
+  if (r.stage !== 'done') return true;
+  return r.code >= 400 && WANTS_TLS.test(r.text);
+}
 
 /**
  * Turn the reply to RCPT TO into a verdict about the mailbox.

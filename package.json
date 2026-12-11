@@ -10,7 +10,8 @@
     "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
     "stats": "node --disable-warning=ExperimentalWarning scripts/stats.js",
-    "bench": "node --disable-warning=ExperimentalWarning bench/run.js"
+    "bench": "node --disable-warning=ExperimentalWarning bench/run.js",
+    "compare": "node --disable-warning=ExperimentalWarning bench/compare.js"
   },
   "license": "Apache-2.0"
 }
