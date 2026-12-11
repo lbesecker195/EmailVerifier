@@ -1,7 +1,7 @@
 import { Resolver } from 'node:dns/promises';
 import { parseAddress, baseLocal, suggestion } from './address.js';
 import { DISPOSABLE_DOMAINS, FREE_PROVIDERS, ROLE_LOCALS, onList } from './lists.js';
-import { probe as smtpProbe, classifyRcpt } from './smtp.js';
+import { probe as smtpProbe, classifyRcpt, catchAllFrom, strangerAt } from './smtp.js';
 import { Semaphore, KeyedSemaphore } from './limits.js';
 
 const HOUR = 3600_000;
@@ -57,16 +57,25 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
     return value;
   }
 
-  async function talk(hosts, email) {
+  async function ask(host, rcpt, options = {}) {
+    const r = await global.run(() => perHost.run(host, () => probe({
+      host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
+      rcpt, timeoutMs: config.smtpTimeoutMs, ...options,
+    })));
+    return { ...r, host };
+  }
+
+  async function talk(hosts, email, domain) {
     let last = null;
     for (const host of hosts.slice(0, 2)) {
-      const r = await global.run(() => perHost.run(host, () => probe({
-        host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
-        rcpt: email, timeoutMs: config.smtpTimeoutMs,
-      })));
-      r.host = host;
-      if (r.stage === 'done') return r;
-      last = r;
+      last = await ask(host, email);
+      if (last.stage === 'done') break;
+    }
+    if (last?.stage === 'done' && classifyRcpt(last).verdict === 'exists' && last.catchAll === null) {
+      // The mailbox was accepted but the made-up address got no clear answer. Some servers take
+      // one recipient per connection, so ask about the made-up one alone before giving up.
+      const second = await ask(last.host, strangerAt(domain), { catchAllCheck: false });
+      if (second.stage === 'done') last.catchAll = catchAllFrom(second);
     }
     return last;
   }
@@ -109,12 +118,13 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
       return store(build({ email, result: 'accept_all', reason: 'accept_all', checks: { ...checks, smtp_connected: true, catch_all: true } }));
     }
 
-    const r = await talk(mx.hosts, email);
+    const r = await talk(mx.hosts, email, domain);
     if (!r || r.stage !== 'done') {
-      // A reply code means the server talked and refused us; no code after connecting
-      // means it went quiet; no connection at all means no MX host could be reached.
+      // A reply code means the server talked and refused us, for now (4xx) or outright; no code
+      // after connecting means it went quiet; no connection at all means no MX host was reached.
       const connected = Boolean(r && r.stage !== 'connect');
-      const reason = r?.code > 0 ? 'smtp_blocked' : connected ? 'smtp_timeout' : 'smtp_unreachable';
+      const temporary = r?.code >= 400 && r.code < 500;
+      const reason = temporary ? 'temporary_failure' : r?.code > 0 ? 'smtp_blocked' : connected ? 'smtp_timeout' : 'smtp_unreachable';
       return build({
         email, result: 'unknown', reason,
         checks: { ...checks, mx_host: r?.host || checks.mx_host, smtp_connected: connected, catch_all: null, smtp_code: r?.code || null },
@@ -128,7 +138,9 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
         db.cacheDomain(domain, true, 7 * DAY);
         return store(build({ email, result: 'accept_all', reason: 'accept_all', checks: smtpChecks }));
       }
-      if (r.catchAll === false) db.cacheDomain(domain, false, DAY);
+      // Accepted, but so might anything be: calling it deliverable would be a guess.
+      if (r.catchAll === null) return build({ email, result: 'unknown', reason: 'catch_all_unclear', checks: smtpChecks });
+      db.cacheDomain(domain, false, DAY);
       return store(build({ email, result: 'deliverable', reason: 'mailbox_exists', checks: smtpChecks }));
     }
     if (verdict.verdict === 'missing' || verdict.verdict === 'full' || verdict.verdict === 'disabled') {
