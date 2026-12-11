@@ -1,0 +1,47 @@
+# address,expected -- "*" stands for a made-up name. Expected: deliverable, undeliverable or accept_all.
+# Public role addresses (RFC 2142) at domains that refuse unknown names.
+abuse@gmx.net,deliverable
+abuse@web.de,deliverable
+abuse@outlook.com,deliverable
+abuse@icloud.com,deliverable
+abuse@fastmail.com,deliverable
+abuse@proton.me,deliverable
+abuse@zoho.com,deliverable
+abuse@comcast.net,deliverable
+abuse@microsoft.com,deliverable
+abuse@gnu.org,deliverable
+abuse@debian.org,deliverable
+abuse@ietf.org,deliverable
+abuse@wikimedia.org,deliverable
+abuse@mit.edu,deliverable
+abuse@stanford.edu,deliverable
+abuse@bbc.co.uk,deliverable
+# Made-up names at the same kind of domain.
+*@gmail.com,undeliverable
+*@gmx.net,undeliverable
+*@web.de,undeliverable
+*@outlook.com,undeliverable
+*@icloud.com,undeliverable
+*@fastmail.com,undeliverable
+*@proton.me,undeliverable
+*@zoho.com,undeliverable
+*@comcast.net,undeliverable
+*@microsoft.com,undeliverable
+*@gnu.org,undeliverable
+*@debian.org,undeliverable
+*@ietf.org,undeliverable
+*@wikimedia.org,undeliverable
+*@mit.edu,undeliverable
+*@stanford.edu,undeliverable
+*@bbc.co.uk,undeliverable
+# Domains that take no mail, or do not exist.
+*@example.com,undeliverable
+*@no-such-domain.invalid,undeliverable
+# Domains that accept every name.
+*@yahoo.com,accept_all
+*@aol.com,accept_all
+*@mozilla.org,accept_all
+*@nasa.gov,accept_all
+*@stripe.com,accept_all
+*@github.com,accept_all
+*@ibm.com,accept_all

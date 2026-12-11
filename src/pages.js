@@ -317,7 +317,7 @@ export function privacy(config) {
     path: '/privacy',
     body: `
 <h1>Privacy</h1>
-<p>Every email address submitted for verification, and every first name, last name and company submitted with one on the free endpoint, is kept, together with the verdict and the time of the check. By submitting that data you grant us a perpetual, irrevocable, royalty-free right to store, use, combine, analyse and commercialise it for any purpose, including in our other products. We do not promise to delete it, and we do not delete it on request.</p>
+<p>Every email address submitted for verification, and every first name, last name and company submitted with one on the free endpoint, is kept, together with the verdict, what the receiving mail server replied, and the time of the check. By submitting that data you grant us a perpetual, irrevocable, royalty-free right to store, use, combine, analyse and commercialise it for any purpose, including in our other products. We do not promise to delete it, and we do not delete it on request.</p>
 <p>The email address on your own account is used to run the account: to identify the key, to send receipts, and to reach you about the service. Card payments are handled by Stripe; we never see or store card numbers. Our servers log request metadata (time, path, status, IP address) to operate and protect the service.</p>
 <p>A mailbox check talks to the receiving mail server for the address being checked; nothing is sent to the mailbox and its owner is not contacted. Site analytics are anonymous and cookie-free. Questions${config.contactEmail ? `: <a href="mailto:${h(config.contactEmail)}">${h(config.contactEmail)}</a>` : ' go to the address in the footer'}.</p>`,
   });
