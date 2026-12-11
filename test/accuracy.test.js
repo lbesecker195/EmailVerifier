@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createVerifier } from '../src/verify.js';
+import { parseList, score } from '../bench/score.js';
 import { catchAllFrom, classifyRcpt, parseReply, probe, strangerAt } from '../src/smtp.js';
 import { fakeSmtp, fakeResolver, baseConfig } from './helpers.js';
 
@@ -192,4 +193,37 @@ test('a host that never answers is given up on after the connect timeout', async
   const r = await probe({ host: '192.0.2.1', helo: 'p.test', mailFrom: 'v@p.test', rcpt: JANE, timeoutMs: 5000, connectTimeoutMs: 100 });
   assert.equal(r.stage, 'connect');
   assert.ok(Date.now() - started < 1500);
+});
+
+test('every SMTP conversation is recorded with the reply, the time and the verdict', async () => {
+  let busy = true;
+  const rcpt = (a) => (busy ? '451 4.7.1 Greylisted' : onlyJane(a));
+  await withClock({ rcpt }, async ({ verifier, db, later }) => {
+    await verifier.verify(JANE);
+    busy = false;
+    later(120);
+    await verifier.runRetries();
+    const rows = db.raw.prepare('SELECT * FROM probes ORDER BY id').all();
+    assert.deepEqual(rows.map((r) => [r.email, r.source, r.stage, r.code, r.result, r.reason, r.catch_all]), [
+      [JANE, 'live', 'done', 451, 'unknown', 'greylisted', null],
+      [JANE, 'retry', 'done', 250, 'deliverable', 'mailbox_exists', 0],
+    ]);
+    assert.match(rows[0].reply, /Greylisted/);
+    assert.ok(rows.every((r) => Number.isInteger(r.ms) && r.ms >= 0 && r.mx_host === '127.0.0.1'));
+    await verifier.verify(JANE);
+    assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM probes').get().n, 2, 'a cached answer holds no conversation');
+  });
+});
+
+test('the accuracy test counts not knowing as undecided, and a false answer as wrong', () => {
+  assert.equal(score('deliverable', 'deliverable'), 'right');
+  assert.equal(score('accept_all', 'accept_all'), 'right');
+  assert.equal(score('deliverable', 'accept_all'), 'undecided');
+  assert.equal(score('undeliverable', 'unknown'), 'undecided');
+  assert.equal(score('undeliverable', 'deliverable'), 'wrong');
+  assert.equal(score('accept_all', 'deliverable'), 'wrong');
+  const list = parseList('# note\n\njane@acme.test,deliverable\n*@acme.test, undeliverable\n');
+  assert.equal(list.length, 2);
+  assert.match(list[1].email, /^no\.such\.person\.[0-9a-f]{8}@acme\.test$/);
+  assert.throws(() => parseList('jane@acme.test,maybe'));
 });

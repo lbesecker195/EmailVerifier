@@ -63,20 +63,25 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
   }
 
   async function ask(host, rcpt, options = {}) {
-    const r = await global.run(() => perHost.run(host, () => probe({
-      host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
-      rcpt, timeoutMs: config.smtpTimeoutMs, connectTimeoutMs: config.smtpConnectTimeoutMs, ...options,
-    })));
-    return { ...r, host };
+    return global.run(() => perHost.run(host, async () => {
+      const started = performance.now();
+      const r = await probe({
+        host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
+        rcpt, timeoutMs: config.smtpTimeoutMs, connectTimeoutMs: config.smtpConnectTimeoutMs, ...options,
+      });
+      return { ...r, host, ms: Math.round(performance.now() - started) };
+    }));
   }
 
-  async function talk(hosts, email, domain) {
+  /** Ask up to two MX hosts about a mailbox. Every conversation held is added to `talks`. */
+  async function talk(hosts, email, domain, talks) {
     // A domain that lately refused a made-up address is not asked about one again: one round trip
     // saved, and one refused recipient fewer against this IP's name.
     const refusesStrangers = db.domainCatchAll(domain) === false;
     let last = null;
     for (const host of hosts.slice(0, 2)) {
       last = await ask(host, email, { catchAllCheck: !refusesStrangers });
+      talks.push(last);
       if (last.stage === 'done') break;
     }
     if (refusesStrangers && last) Object.assign(last, { catchAll: false, known: true });
@@ -84,6 +89,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
       // The mailbox was accepted but the made-up address got no clear answer. Some servers take
       // one recipient per connection, so ask about the made-up one alone before giving up.
       const second = await ask(last.host, strangerAt(domain), { catchAllCheck: false });
+      talks.push(second);
       if (second.stage === 'done') last.catchAll = catchAllFrom(second);
     }
     return last;
@@ -120,7 +126,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
     try {
       for (let due; (due = db.dueRetries(clock(), RETRY_PARALLEL)).length;) {
         await Promise.all(due.map(async ({ email, attempt }) => {
-          const answer = await check(email, { refresh: true }).catch(() => null);
+          const answer = await check(email, { refresh: true, source: 'retry' }).catch(() => null);
           const next = config.retryDelaysSec[attempt + 1];
           if ((answer && answer.result !== 'unknown') || !next) db.dropRetry(email);
           else db.putRetry(email, attempt + 1, clock() + next * 1000);
@@ -129,7 +135,15 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
     } finally { retrying = false; }
   }
 
-  async function check(input, { refresh = false } = {}) {
+  /** Reach an answer, and keep a record of what the mail servers said on the way to it. */
+  async function check(input, { refresh = false, source = 'live' } = {}) {
+    const talks = [];
+    const answer = await decide(input, refresh, talks);
+    for (const t of talks) db.logProbe({ ...t, email: answer.email, result: answer.result, reason: answer.reason, source });
+    return answer;
+  }
+
+  async function decide(input, refresh, talks) {
     const parsed = parseAddress(input);
     if (!parsed.ok) {
       return build({
@@ -166,7 +180,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
       return store(build({ email, result: 'accept_all', reason: 'accept_all', checks: { ...checks, smtp_connected: true, catch_all: true } }));
     }
 
-    const r = await talk(mx.hosts, email, domain);
+    const r = await talk(mx.hosts, email, domain, talks);
     if (!r || r.stage !== 'done') {
       // A reply code means the server talked and refused us, for now (4xx) or outright; no code
       // after connecting means it went quiet; no connection at all means no MX host was reached.

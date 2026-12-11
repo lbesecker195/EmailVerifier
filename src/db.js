@@ -95,6 +95,25 @@ CREATE TABLE IF NOT EXISTS retries (
 );
 CREATE INDEX IF NOT EXISTS retries_due ON retries(due_at);
 
+-- One row per SMTP conversation: what the mail server said, how long it took, and the verdict.
+CREATE TABLE IF NOT EXISTS probes (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL,
+  mx_host TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  code INTEGER,
+  enhanced TEXT,
+  reply TEXT,
+  catch_all INTEGER,
+  tls INTEGER NOT NULL DEFAULT 0,
+  ms INTEGER NOT NULL,
+  result TEXT NOT NULL,
+  reason TEXT,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS probes_created ON probes(created_at);
+
 CREATE TABLE IF NOT EXISTS domain_cache (
   domain TEXT PRIMARY KEY,
   catch_all INTEGER NOT NULL,
@@ -128,6 +147,7 @@ export function openDb(file) {
     putCache: db.prepare('INSERT INTO email_cache (email, result, payload, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO UPDATE SET result = excluded.result, payload = excluded.payload, expires_at = excluded.expires_at'),
     getDomain: db.prepare('SELECT catch_all FROM domain_cache WHERE domain = ? AND expires_at > ?'),
     putDomain: db.prepare('INSERT INTO domain_cache (domain, catch_all, expires_at) VALUES (?, ?, ?) ON CONFLICT (domain) DO UPDATE SET catch_all = excluded.catch_all, expires_at = excluded.expires_at'),
+    insertProbe: db.prepare('INSERT INTO probes (email, mx_host, stage, code, enhanced, reply, catch_all, tls, ms, result, reason, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     getRetry: db.prepare('SELECT * FROM retries WHERE email = ?'),
     countRetries: db.prepare('SELECT COUNT(*) AS n FROM retries'),
     putRetry: db.prepare('INSERT INTO retries (email, attempt, due_at) VALUES (?, ?, ?) ON CONFLICT (email) DO UPDATE SET attempt = excluded.attempt, due_at = excluded.due_at'),
@@ -193,6 +213,11 @@ export function openDb(file) {
     },
     cacheDomain(domain, catchAll, ttlMs) {
       q.putDomain.run(domain, catchAll ? 1 : 0, Date.now() + ttlMs);
+    },
+
+    logProbe({ email, host, stage, code, enhanced, text, catchAll, tls, ms, result, reason, source }) {
+      q.insertProbe.run(email, host, stage, code ?? null, enhanced ?? null, text ? String(text).slice(0, 300) : null,
+        catchAll === true ? 1 : catchAll === false ? 0 : null, tls ? 1 : 0, ms, result, reason ?? null, source, now());
     },
 
     retryFor: (email) => q.getRetry.get(email) || null,

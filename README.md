@@ -26,5 +26,18 @@ are cached (7 days deliverable, 30 undeliverable) and probes are capped per MX h
 A server that says "try later" is asked again in the background after 2, 10 and 30 minutes
 (`RETRY_DELAYS_SEC`); the answer's `retry_after` says when, and the verdict is there for the next call.
 
+## Measuring it
+
+```bash
+npm run stats               # verdicts, unknown reasons, timings and retries, from the live database
+npm run stats -- --days 1   # the last day only
+npm run bench               # check addresses with known answers: right, wrong, undecided
+```
+
+Run both on the box: other machines' addresses are turned away by the big mail hosts. `bench` sends
+no mail and touches no database. `bench/addresses.csv` holds public role addresses and made-up ones;
+put your own known-good and known-dead addresses in `bench/private.csv`, which git ignores, for a
+number that means something for your lists.
+
 Every address, and every name and company sent to the free endpoint, is retained
 (see `/privacy`). Licensed Apache-2.0.
