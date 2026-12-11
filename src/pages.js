@@ -236,7 +236,7 @@ export function docs(config) {
 <tr><td>429</td><td><code>rate_limited</code></td><td>Over the limit; wait <code>Retry-After</code> seconds</td></tr></table>
 
 <h2 id="limits">Limits</h2>
-<p>${config.perKeyPerMinute} requests a minute per key on the verify endpoints, ${config.keysPerIpPerHour} new keys an hour per IP address. A check usually answers in 1 to 5 seconds and gives up on a silent mail server after about 20 seconds; a cached verdict answers at once.</p>`,
+<p>${config.perKeyPerMinute} requests a minute per key on the verify endpoints, ${config.keysPerIpPerHour} new keys an hour per IP address. A check usually answers in 1 to 2 seconds and gives up on a silent mail server after about 20 seconds; a cached verdict answers at once.</p>`,
   });
 }
 

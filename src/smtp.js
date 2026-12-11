@@ -33,7 +33,7 @@ export function catchAllFrom({ code, enhanced, text = '' }) {
  * where `stage` is the step the conversation reached ('connect' | 'greeting' | 'ehlo' |
  * 'mail' | 'rcpt' | 'done') and `rcpt` is the reply to the real address, if one came.
  */
-export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000, catchAllCheck = true }) {
+export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000, connectTimeoutMs = 5000, catchAllCheck = true }) {
   return new Promise((resolve) => {
     // IPv4 always: HELO and SPF name the IPv4 address, and a greylisting server only lets a
     // retry through from the address it turned away the first time.
@@ -41,16 +41,19 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
     let buffer = '';
     let lines = [];
     let waiting = null;
+    let replies = []; // answered before anyone asked: pipelined replies share a packet
     let finished = false;
     let usedTls = false;
     let stage = 'connect';
     let rcptReply = null;
     const deadline = setTimeout(() => finish({ stage, code: 0, text: 'timeout' }), timeoutMs);
+    const connectDeadline = setTimeout(() => { if (stage === 'connect') finish({ stage, code: 0, text: 'timeout' }); }, connectTimeoutMs);
 
     function finish(result) {
       if (finished) return;
       finished = true;
       clearTimeout(deadline);
+      clearTimeout(connectDeadline);
       try { socket.end('QUIT\r\n'); } catch { /* already gone */ }
       setTimeout(() => socket.destroy(), 250).unref();
       // A timeout during the catch-all test still has the answer about the real address.
@@ -69,7 +72,7 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
         if (/^\d{3}(?: |$)/.test(line)) {
           const reply = parseReply(lines);
           lines = [];
-          if (waiting) { const w = waiting; waiting = null; w(reply); }
+          if (waiting) { const w = waiting; waiting = null; w(reply); } else replies.push(reply);
         }
       }
     }
@@ -81,7 +84,7 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
     }
     attach(socket);
 
-    const next = () => new Promise((r) => { waiting = r; });
+    const next = () => (replies.length ? Promise.resolve(replies.shift()) : new Promise((r) => { waiting = r; }));
     const send = (cmd) => { socket.write(`${cmd}\r\n`); return next(); };
 
     (async () => {
@@ -111,17 +114,21 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
           await new Promise((r) => socket.once('secureConnect', r));
           usedTls = true;
           buffer = '';
+          replies = [];
           ehlo = await send(`EHLO ${helo}`);
           if (ehlo.code !== 250) return finish({ stage, ...ehlo });
         }
       }
 
       stage = 'mail';
-      const mail = await send(`MAIL FROM:<${mailFrom}>`);
+      const ask = `RCPT TO:<${rcpt}>`;
+      // Where the server takes several commands at once, MAIL and RCPT share one round trip.
+      const pipelining = /^PIPELINING$/im.test(ehlo.text);
+      const mail = await send(`MAIL FROM:<${mailFrom}>${pipelining ? `\r\n${ask}` : ''}`);
       if (mail.code !== 250) return finish({ stage, ...mail });
 
       stage = 'rcpt';
-      const reply = await send(`RCPT TO:<${rcpt}>`);
+      const reply = await (pipelining ? next() : send(ask));
       rcptReply = reply;
       let catchAll = null;
       // Asked on a "try later" too: greylisting counts each recipient on its own, so the made-up
