@@ -1,7 +1,7 @@
 import { Resolver } from 'node:dns/promises';
 import { parseAddress, baseLocal, suggestion } from './address.js';
 import { DISPOSABLE_DOMAINS, FREE_PROVIDERS, ROLE_LOCALS, onList } from './lists.js';
-import { probe as smtpProbe, classifyRcpt, catchAllFrom, strangerAt } from './smtp.js';
+import { probe as smtpProbe, classifyRcpt, catchAllFrom, strangerAt, worthEncrypting } from './smtp.js';
 import { Semaphore, KeyedSemaphore } from './limits.js';
 
 const HOUR = 3600_000;
@@ -62,34 +62,48 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
     return value;
   }
 
-  async function ask(host, rcpt, options = {}) {
-    return global.run(() => perHost.run(host, async () => {
+  // Hosts that turned an unencrypted conversation away and then answered an encrypted one.
+  const wantsTls = new Set();
+
+  /** Hold a conversation with one host, encrypted only if it wants that. Adds each one held to `talks`. */
+  async function ask(host, rcpt, talks, catchAllCheck) {
+    const once = (encrypt) => global.run(() => perHost.run(host, async () => {
       const started = performance.now();
       const r = await probe({
         host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
-        rcpt, timeoutMs: config.smtpTimeoutMs, connectTimeoutMs: config.smtpConnectTimeoutMs, ...options,
+        rcpt, timeoutMs: config.smtpTimeoutMs, connectTimeoutMs: config.smtpConnectTimeoutMs, catchAllCheck, encrypt,
       });
-      return { ...r, host, ms: Math.round(performance.now() - started) };
+      const held = { ...r, host, ms: Math.round(performance.now() - started) };
+      talks.push(held);
+      return held;
     }));
+    const encrypt = config.smtpTls === 'always' || wantsTls.has(host);
+    const r = await once(encrypt);
+    if (encrypt || !worthEncrypting(r)) return r;
+    const again = await once(true);
+    if (again.stage !== 'done') return r;
+    if (again.tls && classifyRcpt(again).verdict !== 'blocked') {
+      if (wantsTls.size > 20000) wantsTls.clear();
+      wantsTls.add(host);
+    }
+    return again;
   }
 
-  /** Ask up to two MX hosts about a mailbox. Every conversation held is added to `talks`. */
+  /** Ask up to two MX hosts about a mailbox. */
   async function talk(hosts, email, domain, talks) {
     // A domain that lately refused a made-up address is not asked about one again: one round trip
     // saved, and one refused recipient fewer against this IP's name.
     const refusesStrangers = db.domainCatchAll(domain) === false;
     let last = null;
     for (const host of hosts.slice(0, 2)) {
-      last = await ask(host, email, { catchAllCheck: !refusesStrangers });
-      talks.push(last);
+      last = await ask(host, email, talks, !refusesStrangers);
       if (last.stage === 'done') break;
     }
     if (refusesStrangers && last) Object.assign(last, { catchAll: false, known: true });
     else if (last?.stage === 'done' && classifyRcpt(last).verdict === 'exists' && last.catchAll === null) {
       // The mailbox was accepted but the made-up address got no clear answer. Some servers take
       // one recipient per connection, so ask about the made-up one alone before giving up.
-      const second = await ask(last.host, strangerAt(domain), { catchAllCheck: false });
-      talks.push(second);
+      const second = await ask(last.host, strangerAt(domain), talks, false);
       if (second.stage === 'done') last.catchAll = catchAllFrom(second);
     }
     return last;

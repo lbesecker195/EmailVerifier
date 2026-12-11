@@ -18,6 +18,9 @@ export function loadConfig(env = process.env) {
     smtpProbe: env.SMTP_PROBE !== 'off',
     smtpPort: Number(env.SMTP_PORT || 25),
     heloName,
+    // 'needed' encrypts a check only when the mail server wants it; 'always' whenever it can. Encrypting
+    // takes about as long again as the rest of the check.
+    smtpTls: env.SMTP_TLS === 'always' ? 'always' : 'needed',
     mailFrom: env.PROBE_MAIL_FROM || `verify@${heloName}`,
     smtpTimeoutMs: Number(env.SMTP_TIMEOUT_MS || 10000),
     smtpConnectTimeoutMs: Number(env.SMTP_CONNECT_TIMEOUT_MS || 5000),

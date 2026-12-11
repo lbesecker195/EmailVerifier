@@ -58,7 +58,7 @@ export function fakeResolver(table) {
 export function baseConfig(overrides = {}) {
   return {
     port: 0, host: '127.0.0.1', baseUrl: 'http://verifier.test', brand: 'Email Verifier', contactEmail: '',
-    dbPath: ':memory:', trustProxy: false, smtpProbe: true, smtpPort: 25, heloName: 'probe.test',
+    dbPath: ':memory:', trustProxy: false, smtpProbe: true, smtpPort: 25, heloName: 'probe.test', smtpTls: 'needed',
     mailFrom: 'verify@probe.test', smtpTimeoutMs: 2000, smtpConnectTimeoutMs: 1000, smtpConcurrency: 4, smtpPerDomain: 2, retryDelaysSec: [120, 600, 1800],
     priceMicro: 10, startingCreditMicro: 100000, topupStepUsd: 5, minTopupUsd: 5, maxTopupUsd: 500, stripeSecretKey: '',
     perKeyPerMinute: 120, keysPerIpPerHour: 5, tryPerIpPerDay: 5, ssaUid: '', ssaUrl: 'https://ssa.test',

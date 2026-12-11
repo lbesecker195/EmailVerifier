@@ -24,8 +24,9 @@ const hosts = all("SELECT mx_host, COUNT(*) n, MAX(reply) reply FROM probes WHER
 table('Mail hosts behind the unknowns', hosts.map((r) => [r.mx_host, `${r.n}  ${String(r.reply || '').replace(/\s+/g, ' ').slice(0, 80)}`]));
 
 const ms = all('SELECT ms FROM probes WHERE created_at > ? ORDER BY ms', since).map((r) => r.ms);
+const [{ n: encrypted }] = all('SELECT COUNT(*) n FROM probes WHERE tls = 1 AND created_at > ?', since);
 const p = (q) => `${ms[Math.min(ms.length - 1, Math.floor(ms.length * q))]}ms`;
-table(`SMTP conversations: ${ms.length}`, ms.length ? [['half finish within', p(0.5)], ['90% within', p(0.9)], ['99% within', p(0.99)]] : []);
+table(`SMTP conversations: ${ms.length}`, ms.length ? [['half finish within', p(0.5)], ['90% within', p(0.9)], ['99% within', p(0.99)], ['encrypted', pct(encrypted, ms.length)]] : []);
 
 const retried = all("SELECT email, MAX(result != 'unknown') settled FROM probes WHERE source = 'retry' AND created_at > ? GROUP BY 1", since);
 const settled = retried.filter((r) => r.settled).length;

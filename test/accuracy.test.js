@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createVerifier } from '../src/verify.js';
 import { parseList, score } from '../bench/score.js';
-import { catchAllFrom, classifyRcpt, parseReply, probe, strangerAt } from '../src/smtp.js';
+import { catchAllFrom, classifyRcpt, parseReply, probe, strangerAt, worthEncrypting } from '../src/smtp.js';
 import { fakeSmtp, fakeResolver, baseConfig } from './helpers.js';
 
 const JANE = 'jane@acme.test';
@@ -226,4 +226,69 @@ test('the accuracy test counts not knowing as undecided, and a false answer as w
   assert.equal(list.length, 2);
   assert.match(list[1].email, /^no\.such\.person\.[0-9a-f]{8}@acme\.test$/);
   assert.throws(() => parseList('jane@acme.test,maybe'));
+});
+
+const OFFERS_TLS = ['250-mx.test hello', '250-STARTTLS', '250 8BITMIME'];
+
+test('a check is not encrypted unless asked to be, even when the server offers it', async () => {
+  for (const [smtpTls, tries] of [['needed', 0], ['always', 1]]) {
+    await withServer({ ehlo: OFFERS_TLS, rcpt: onlyJane }, async ({ verifier, smtp }) => {
+      assert.equal((await verifier.verify(JANE)).result, 'deliverable');
+      assert.equal(smtp.seen.filter((l) => l === 'STARTTLS').length, tries);
+    }, { smtpTls });
+  }
+});
+
+test('only a refusal that encryption might change is worth a second, encrypted try', () => {
+  const plain = { tls: false, canEncrypt: true, stage: 'done' };
+  const reply = (line, more) => ({ ...plain, ...parseReply([line]), ...more });
+  assert.equal(worthEncrypting(reply('530 5.7.0 Must issue a STARTTLS command first', { stage: 'mail' })), true);
+  assert.equal(worthEncrypting(reply('451 4.7.1 Encryption required for this recipient')), true);
+  assert.equal(worthEncrypting({ ...plain, stage: 'rcpt', code: 0, text: 'connection closed' }), true);
+  assert.equal(worthEncrypting(reply('250 2.1.5 OK')), false);
+  assert.equal(worthEncrypting(reply('550 5.1.1 User unknown')), false);
+  assert.equal(worthEncrypting(reply('550 5.7.1 Client host blocked')), false);
+  assert.equal(worthEncrypting(reply('451 4.7.1 Greylisted, try again later')), false);
+  assert.equal(worthEncrypting({ ...plain, stage: 'mail', code: 0, text: 'timeout' }), false);
+  assert.equal(worthEncrypting(reply('530 5.7.0 Must issue STARTTLS', { stage: 'mail', canEncrypt: false })), false);
+  assert.equal(worthEncrypting(reply('550 5.7.1 Refused', { tls: true })), false);
+});
+
+test('a server that insists on encryption gets it, and is remembered', async () => {
+  const asked = [];
+  // Stands in for the SMTP conversation: refuses any that is not encrypted.
+  const probe = async ({ rcpt, encrypt }) => {
+    asked.push(encrypt ? 'encrypted' : 'plain');
+    if (!encrypt) return { stage: 'mail', tls: false, canEncrypt: true, ...parseReply(['530 5.7.0 Must issue a STARTTLS command first']) };
+    return { stage: 'done', tls: true, canEncrypt: true, catchAll: rcpt.startsWith('j') ? false : null, ...parseReply([onlyJane(rcpt)]) };
+  };
+  const db = openDb(':memory:');
+  const resolver = fakeResolver({ 'acme.test': [{ exchange: 'mx.acme.test', priority: 10 }] });
+  try {
+    const verifier = createVerifier({ config: baseConfig(), db, resolver, probe });
+    assert.equal((await verifier.verify(JANE)).result, 'deliverable');
+    assert.equal((await verifier.verify('nobody@acme.test')).result, 'undeliverable');
+    assert.deepEqual(asked, ['plain', 'encrypted', 'encrypted']);
+    assert.deepEqual(db.raw.prepare('SELECT tls FROM probes ORDER BY id').all().map((r) => r.tls), [0, 1, 1]);
+  } finally { db.close(); }
+});
+
+test('a server that refuses us either way is not remembered, and an encrypted failure keeps the first answer', async () => {
+  const run = async (encryptedReply) => {
+    const asked = [];
+    const probe = async ({ encrypt }) => {
+      asked.push(encrypt);
+      return encrypt ? { tls: true, canEncrypt: true, ...encryptedReply }
+        : { stage: 'done', tls: false, canEncrypt: true, catchAll: null, ...parseReply(['550 5.7.1 TLS required']) };
+    };
+    const db = openDb(':memory:');
+    const resolver = fakeResolver({ 'acme.test': [{ exchange: 'mx.acme.test', priority: 10 }] });
+    const verifier = createVerifier({ config: baseConfig(), db, resolver, probe });
+    const reasons = [(await verifier.verify(JANE)).reason, (await verifier.verify('jo@acme.test')).reason];
+    db.close();
+    assert.deepEqual(asked, [false, true, false, true]);
+    return reasons;
+  };
+  assert.deepEqual(await run({ stage: 'done', catchAll: null, ...parseReply(['550 5.7.1 Client host blocked']) }), ['smtp_blocked', 'smtp_blocked']);
+  assert.deepEqual(await run({ stage: 'ehlo', code: 0, text: 'ECONNRESET' }), ['smtp_blocked', 'smtp_blocked']);
 });

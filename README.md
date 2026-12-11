@@ -26,6 +26,9 @@ are cached (7 days deliverable, 30 undeliverable) and probes are capped per MX h
 A server that says "try later" is asked again in the background after 2, 10 and 30 minutes
 (`RETRY_DELAYS_SEC`); the answer's `retry_after` says when, and the verdict is there for the next call.
 
+Checks are held unencrypted unless the mail server wants otherwise, which halves the time one takes.
+`SMTP_TLS=always` encrypts whenever it can; `npm run compare` shows whether answers differ.
+
 ## Measuring it
 
 ```bash
