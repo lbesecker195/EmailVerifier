@@ -4,7 +4,7 @@ import net from 'node:net';
  * A scriptable SMTP server on a random local port. `rcpt(address)` returns the reply line
  * for each RCPT TO (nothing to say nothing, 'hangup' to close); `greeting` replaces the 220 banner.
  */
-export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['250-mx.test hello', '250-SIZE 1000000', '250 8BITMIME'], mail = '250 2.1.0 OK', rcpt = () => '250 2.1.5 OK', silentAfterGreeting = false, onConnect = () => {} } = {}) {
+export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['250-mx.test hello', '250-SIZE 1000000', '250 8BITMIME'], mail = '250 2.1.0 OK', rcpt = () => '250 2.1.5 OK', silentAfterGreeting = false, onConnect = () => {}, onPacket = () => {} } = {}) {
   const seen = [];
   const server = net.createServer((sock) => {
     onConnect();
@@ -12,6 +12,7 @@ export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['
     let buf = '';
     sock.on('data', (d) => {
       buf += d.toString();
+      onPacket(d.toString());
       let i;
       while ((i = buf.indexOf('\r\n')) >= 0) {
         const line = buf.slice(0, i);
@@ -58,7 +59,7 @@ export function baseConfig(overrides = {}) {
   return {
     port: 0, host: '127.0.0.1', baseUrl: 'http://verifier.test', brand: 'Email Verifier', contactEmail: '',
     dbPath: ':memory:', trustProxy: false, smtpProbe: true, smtpPort: 25, heloName: 'probe.test',
-    mailFrom: 'verify@probe.test', smtpTimeoutMs: 2000, smtpConcurrency: 4, smtpPerDomain: 2, retryDelaysSec: [120, 600, 1800],
+    mailFrom: 'verify@probe.test', smtpTimeoutMs: 2000, smtpConnectTimeoutMs: 1000, smtpConcurrency: 4, smtpPerDomain: 2, retryDelaysSec: [120, 600, 1800],
     priceMicro: 10, startingCreditMicro: 100000, topupStepUsd: 5, minTopupUsd: 5, maxTopupUsd: 500, stripeSecretKey: '',
     perKeyPerMinute: 120, keysPerIpPerHour: 5, tryPerIpPerDay: 5, ssaUid: '', ssaUrl: 'https://ssa.test',
     ...overrides,

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createVerifier } from '../src/verify.js';
-import { catchAllFrom, classifyRcpt, parseReply, strangerAt } from '../src/smtp.js';
+import { catchAllFrom, classifyRcpt, parseReply, probe, strangerAt } from '../src/smtp.js';
 import { fakeSmtp, fakeResolver, baseConfig } from './helpers.js';
 
 const JANE = 'jane@acme.test';
@@ -145,4 +145,51 @@ test('a verdict from a caller cancels the retry, and refusals are never retried'
     assert.equal((await verifier.verify(JANE)).retry_after, null);
     assert.equal(db.pendingRetries(), 0);
   }, { retryDelaysSec: [] });
+});
+
+const PIPELINING = ['250-mx.test hello', '250-PIPELINING', '250 8BITMIME'];
+const onlyJane = (a) => (a === JANE ? '250 2.1.5 OK' : '550 5.1.1 User unknown');
+
+test('MAIL and RCPT travel together when the server offers PIPELINING, and only then', async () => {
+  for (const [ehlo, together] of [[PIPELINING, true], [undefined, false]]) {
+    const packets = [];
+    await withServer({ ...(ehlo && { ehlo }), rcpt: onlyJane, onPacket: (p) => packets.push(p) }, async ({ verifier }) => {
+      const r = await verifier.verify(JANE);
+      assert.equal(r.result, 'deliverable');
+      assert.equal(r.checks.smtp_code, 250);
+      assert.equal(packets.some((p) => p.includes('MAIL FROM') && p.includes(`RCPT TO:<${JANE}>`)), together);
+      assert.ok(!packets.some((p) => p.includes('MAIL FROM') && p.includes(strangerAt('acme.test'))), 'the made-up address waits for the answer');
+    });
+  }
+});
+
+test('pipelined refusals are read in the right order', async () => {
+  await withServer({ ehlo: PIPELINING, rcpt: onlyJane }, async ({ verifier }) => {
+    const r = await verifier.verify('nobody@acme.test');
+    assert.equal(r.reason, 'mailbox_not_found');
+  });
+  await withServer({ ehlo: PIPELINING, mail: '550 5.7.1 Sender refused', rcpt: () => '503 5.5.1 Need MAIL' }, async ({ verifier }) => {
+    const r = await verifier.verify(JANE);
+    assert.equal(r.reason, 'smtp_blocked');
+    assert.equal(r.checks.smtp_code, 550);
+  });
+});
+
+test('a domain that refused a made-up address is not asked about one again', async () => {
+  const jo = 'jo@acme.test';
+  await withServer({ rcpt: (a) => (a === JANE || a === jo ? '250 OK' : '550 5.1.1 User unknown') }, async ({ verifier, smtp }) => {
+    await verifier.verify(JANE);
+    const r = await verifier.verify(jo);
+    assert.equal(r.result, 'deliverable');
+    assert.equal(r.checks.catch_all, false);
+    assert.equal(smtp.seen.filter((l) => l.includes(strangerAt('acme.test'))).length, 1);
+  });
+});
+
+test('a host that never answers is given up on after the connect timeout', async () => {
+  const started = Date.now();
+  // 192.0.2.1 is reserved for documentation: nothing is there to answer.
+  const r = await probe({ host: '192.0.2.1', helo: 'p.test', mailFrom: 'v@p.test', rcpt: JANE, timeoutMs: 5000, connectTimeoutMs: 100 });
+  assert.equal(r.stage, 'connect');
+  assert.ok(Date.now() - started < 1500);
 });

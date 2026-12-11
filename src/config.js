@@ -20,6 +20,7 @@ export function loadConfig(env = process.env) {
     heloName,
     mailFrom: env.PROBE_MAIL_FROM || `verify@${heloName}`,
     smtpTimeoutMs: Number(env.SMTP_TIMEOUT_MS || 10000),
+    smtpConnectTimeoutMs: Number(env.SMTP_CONNECT_TIMEOUT_MS || 5000),
     smtpConcurrency: Number(env.SMTP_CONCURRENCY || 10),
     smtpPerDomain: Number(env.SMTP_PER_DOMAIN || 2),
     // When a mail server says "try later", how many seconds until each background retry. Empty: none.

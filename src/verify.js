@@ -65,18 +65,22 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
   async function ask(host, rcpt, options = {}) {
     const r = await global.run(() => perHost.run(host, () => probe({
       host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
-      rcpt, timeoutMs: config.smtpTimeoutMs, ...options,
+      rcpt, timeoutMs: config.smtpTimeoutMs, connectTimeoutMs: config.smtpConnectTimeoutMs, ...options,
     })));
     return { ...r, host };
   }
 
   async function talk(hosts, email, domain) {
+    // A domain that lately refused a made-up address is not asked about one again: one round trip
+    // saved, and one refused recipient fewer against this IP's name.
+    const refusesStrangers = db.domainCatchAll(domain) === false;
     let last = null;
     for (const host of hosts.slice(0, 2)) {
-      last = await ask(host, email);
+      last = await ask(host, email, { catchAllCheck: !refusesStrangers });
       if (last.stage === 'done') break;
     }
-    if (last?.stage === 'done' && classifyRcpt(last).verdict === 'exists' && last.catchAll === null) {
+    if (refusesStrangers && last) Object.assign(last, { catchAll: false, known: true });
+    else if (last?.stage === 'done' && classifyRcpt(last).verdict === 'exists' && last.catchAll === null) {
       // The mailbox was accepted but the made-up address got no clear answer. Some servers take
       // one recipient per connection, so ask about the made-up one alone before giving up.
       const second = await ask(last.host, strangerAt(domain), { catchAllCheck: false });
@@ -176,7 +180,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
     }
 
     const verdict = classifyRcpt(r);
-    if (r.catchAll === false) db.cacheDomain(domain, false, DAY);
+    if (r.catchAll === false && !r.known) db.cacheDomain(domain, false, 7 * DAY);
     const smtpChecks = { ...checks, mx_host: r.host, smtp_connected: true, catch_all: r.catchAll, smtp_code: r.code };
     if (verdict.verdict === 'exists') {
       if (r.catchAll === true) {
