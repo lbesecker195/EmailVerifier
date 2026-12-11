@@ -3,8 +3,29 @@ import tls from 'node:tls';
 import crypto from 'node:crypto';
 
 /**
+ * The made-up address used to test whether a domain accepts everything. It is the same one
+ * every time for a domain, so a server that greylists it the first time recognises it later.
+ */
+export function strangerAt(domain) {
+  return `zz${crypto.createHash('sha256').update(`stranger:${domain}`).digest('hex').slice(0, 16)}@${domain}`;
+}
+
+const TOO_MUCH = /too many|rate.?limit|try again|throttl|too busy/i;
+
+/**
+ * What the reply to a made-up address says about the domain: true, it accepts everything;
+ * false, it refuses strangers; null, the reply settles nothing (a stall, a 4xx, a rate limit).
+ */
+export function catchAllFrom({ code, enhanced, text = '' }) {
+  if (code === 250 || code === 251) return true;
+  if (code >= 500 && code < 600 && !TOO_MUCH.test(text)) return false;
+  if (code >= 400 && classifyRcpt({ code, enhanced, text }).verdict === 'missing') return false;
+  return null;
+}
+
+/**
  * One SMTP conversation with one MX host: EHLO, STARTTLS when offered, MAIL FROM,
- * RCPT TO the address, RCPT TO a random address at the same domain (the catch-all
+ * RCPT TO the address, RCPT TO a made-up address at the same domain (the catch-all
  * test), QUIT. Nothing is ever sent: the conversation ends before DATA.
  *
  * Resolves to:
@@ -103,9 +124,7 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
       let catchAll = null;
       if (catchAllCheck && (reply.code === 250 || reply.code === 251)) {
         const domain = rcpt.slice(rcpt.lastIndexOf('@') + 1);
-        const random = `zz${crypto.randomBytes(8).toString('hex')}@${domain}`;
-        const probe2 = await send(`RCPT TO:<${random}>`);
-        catchAll = probe2.code === 250 || probe2.code === 251;
+        catchAll = catchAllFrom(await send(`RCPT TO:<${strangerAt(domain)}>`));
       }
       finish({ stage: 'done', ...reply, rcpt: reply, catchAll });
     })().catch((err) => finish({ stage, code: 0, text: err?.code || err?.message || 'error' }));
@@ -129,6 +148,13 @@ const POLICY_WORDS = /(spamhaus|block(ed|list)|blacklist|reputation|policy|denie
 export function classifyRcpt({ code, enhanced, text }) {
   if (code === 250 || code === 251) return { verdict: 'exists' };
   if (code >= 400 && code < 500) {
+    // Postfix can check an address with the real mail host first, and passes that host's final
+    // "no such user" on as a 4xx: "450 4.1.1 ... unverified address: host x said: 550 5.1.1 ..."
+    const relayed = /unverified address:[\s\S]*?\bsaid:\s*(5\d\d[\s\S]*)/i.exec(text);
+    if (relayed) {
+      const inner = classifyRcpt(parseReply([relayed[1]]));
+      if (['missing', 'full', 'disabled'].includes(inner.verdict)) return inner;
+    }
     if (enhanced === '4.2.2' || /over quota|mailbox full|quota exceeded/i.test(text)) return { verdict: 'temporary', reason: 'mailbox_full' };
     return { verdict: 'temporary', reason: /grey|gray/i.test(text) ? 'greylisted' : 'temporary_failure' };
   }

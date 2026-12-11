@@ -2,11 +2,12 @@ import net from 'node:net';
 
 /**
  * A scriptable SMTP server on a random local port. `rcpt(address)` returns the reply line
- * for each RCPT TO; `greeting` replaces the 220 banner.
+ * for each RCPT TO (nothing to say nothing, 'hangup' to close); `greeting` replaces the 220 banner.
  */
-export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['250-mx.test hello', '250-SIZE 1000000', '250 8BITMIME'], mail = '250 2.1.0 OK', rcpt = () => '250 2.1.5 OK', silentAfterGreeting = false } = {}) {
+export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['250-mx.test hello', '250-SIZE 1000000', '250 8BITMIME'], mail = '250 2.1.0 OK', rcpt = () => '250 2.1.5 OK', silentAfterGreeting = false, onConnect = () => {} } = {}) {
   const seen = [];
   const server = net.createServer((sock) => {
+    onConnect();
     sock.write(`${greeting}\r\n`);
     let buf = '';
     sock.on('data', (d) => {
@@ -21,7 +22,11 @@ export async function fakeSmtp({ greeting = '220 mx.test ESMTP ready', ehlo = ['
         if (cmd === 'EHLO') sock.write(`${ehlo.join('\r\n')}\r\n`);
         else if (cmd === 'HELO') sock.write('250 mx.test\r\n');
         else if (cmd === 'MAIL') sock.write(`${mail}\r\n`);
-        else if (cmd === 'RCPT') sock.write(`${rcpt(/<(.*)>/.exec(line)?.[1] || '')}\r\n`);
+        else if (cmd === 'RCPT') {
+          const reply = rcpt(/<(.*)>/.exec(line)?.[1] || '');
+          if (reply === 'hangup') sock.destroy();
+          else if (reply) sock.write(`${reply}\r\n`);
+        }
         else if (cmd === 'QUIT') { sock.write('221 bye\r\n'); sock.end(); }
         else if (cmd === 'DATA') { sock.write('554 no\r\n'); }
         else sock.write('502 unknown\r\n');
