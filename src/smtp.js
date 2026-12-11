@@ -35,7 +35,9 @@ export function catchAllFrom({ code, enhanced, text = '' }) {
  */
 export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000, catchAllCheck = true }) {
   return new Promise((resolve) => {
-    let socket = net.connect({ host, port });
+    // IPv4 always: HELO and SPF name the IPv4 address, and a greylisting server only lets a
+    // retry through from the address it turned away the first time.
+    let socket = net.connect({ host, port, family: 4 });
     let buffer = '';
     let lines = [];
     let waiting = null;
@@ -122,7 +124,9 @@ export function probe({ host, port = 25, helo, mailFrom, rcpt, timeoutMs = 10000
       const reply = await send(`RCPT TO:<${rcpt}>`);
       rcptReply = reply;
       let catchAll = null;
-      if (catchAllCheck && (reply.code === 250 || reply.code === 251)) {
+      // Asked on a "try later" too: greylisting counts each recipient on its own, so the made-up
+      // address has to have knocked once before a retry can get an answer about it.
+      if (catchAllCheck && (reply.code === 250 || reply.code === 251 || (reply.code >= 400 && reply.code < 500))) {
         const domain = rcpt.slice(rcpt.lastIndexOf('@') + 1);
         catchAll = catchAllFrom(await send(`RCPT TO:<${strangerAt(domain)}>`));
       }

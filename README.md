@@ -23,5 +23,8 @@ Deploy: `deploy/deploy.sh --domain <host> --email <le-contact>` rsyncs to the bo
 The probe's reputation is its IP's: set `PROBE_HELO` to the name the IP's PTR record gives. Answers
 are cached (7 days deliverable, 30 undeliverable) and probes are capped per MX host.
 
+A server that says "try later" is asked again in the background after 2, 10 and 30 minutes
+(`RETRY_DELAYS_SEC`); the answer's `retry_after` says when, and the verdict is there for the next call.
+
 Every address, and every name and company sent to the free endpoint, is retained
 (see `/privacy`). Licensed Apache-2.0.

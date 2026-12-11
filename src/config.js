@@ -22,6 +22,8 @@ export function loadConfig(env = process.env) {
     smtpTimeoutMs: Number(env.SMTP_TIMEOUT_MS || 10000),
     smtpConcurrency: Number(env.SMTP_CONCURRENCY || 10),
     smtpPerDomain: Number(env.SMTP_PER_DOMAIN || 2),
+    // When a mail server says "try later", how many seconds until each background retry. Empty: none.
+    retryDelaysSec: (env.RETRY_DELAYS_SEC ?? '120,600,1800').split(',').map(Number).filter((n) => n > 0),
 
     // Money, in micro-USD (1 USD = 1,000,000). $0.00001 is 10.
     priceMicro: 10,

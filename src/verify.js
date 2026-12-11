@@ -8,6 +8,11 @@ const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const TTL = { deliverable: 7 * DAY, undeliverable: 30 * DAY, accept_all: 7 * DAY };
 
+// Reasons that usually clear up on their own within minutes, and how to ask again.
+const RETRYABLE = new Set(['greylisted', 'temporary_failure', 'catch_all_unclear']);
+const RETRY_PARALLEL = 3;
+const MAX_PENDING_RETRIES = 10000;
+
 export const EXPLAIN = {
   deliverable: 'The receiving server confirmed this mailbox exists. Safe to send.',
   undeliverable: 'This address cannot receive mail. Do not send; it would bounce.',
@@ -21,7 +26,7 @@ export const EXPLAIN = {
  * Builds the verifier. `resolver` and `probe` are injectable so tests can run without
  * the network; production uses node's DNS and a real SMTP conversation.
  */
-export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
+export function createVerifier({ config, db, resolver, probe = smtpProbe, clock = Date.now }) {
   const dns = resolver || new Resolver({ timeout: 3000, tries: 2 });
   const global = new Semaphore(config.smtpConcurrency);
   const perHost = new KeyedSemaphore(config.smtpPerDomain);
@@ -80,8 +85,47 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
     return last;
   }
 
-  /** Check one address. Returns the answer body (without billing fields). */
-  async function verify(input, { refresh = false } = {}) {
+  /**
+   * Check one address. Returns the answer body (without billing fields). When the server asked
+   * us to come back later, the address is queued and `retry_after` says when we will.
+   */
+  async function verify(input, options) {
+    const answer = await check(input, options);
+    if (RETRYABLE.has(answer.reason)) answer.retry_after = scheduleRetry(answer.email);
+    else if (answer.result !== 'unknown') db.dropRetry(answer.email);
+    return answer;
+  }
+
+  /** Seconds until the next background retry of this address, or null if there will be none. */
+  function scheduleRetry(email) {
+    const [delay] = config.retryDelaysSec;
+    let due = db.retryFor(email)?.due_at;
+    if (!due) {
+      if (!delay || db.pendingRetries() >= MAX_PENDING_RETRIES) return null;
+      due = clock() + delay * 1000;
+      db.putRetry(email, 0, due);
+    }
+    return Math.max(1, Math.ceil((due - clock()) / 1000));
+  }
+
+  /** Ask again about every address that is due. A verdict lands in the cache for the next caller. */
+  let retrying = false;
+  async function runRetries() {
+    if (retrying) return;
+    retrying = true;
+    try {
+      for (let due; (due = db.dueRetries(clock(), RETRY_PARALLEL)).length;) {
+        await Promise.all(due.map(async ({ email, attempt }) => {
+          const answer = await check(email, { refresh: true }).catch(() => null);
+          const next = config.retryDelaysSec[attempt + 1];
+          if ((answer && answer.result !== 'unknown') || !next) db.dropRetry(email);
+          else db.putRetry(email, attempt + 1, clock() + next * 1000);
+        }));
+      }
+    } finally { retrying = false; }
+  }
+
+  async function check(input, { refresh = false } = {}) {
     const parsed = parseAddress(input);
     if (!parsed.ok) {
       return build({
@@ -100,7 +144,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
 
     if (!refresh) {
       const cached = db.cachedResult(email);
-      if (cached) return { ...cached, cached: true };
+      if (cached) return { retry_after: null, ...cached, cached: true };
     }
 
     const mx = await lookupMx(domain);
@@ -132,6 +176,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
     }
 
     const verdict = classifyRcpt(r);
+    if (r.catchAll === false) db.cacheDomain(domain, false, DAY);
     const smtpChecks = { ...checks, mx_host: r.host, smtp_connected: true, catch_all: r.catchAll, smtp_code: r.code };
     if (verdict.verdict === 'exists') {
       if (r.catchAll === true) {
@@ -140,7 +185,6 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
       }
       // Accepted, but so might anything be: calling it deliverable would be a guess.
       if (r.catchAll === null) return build({ email, result: 'unknown', reason: 'catch_all_unclear', checks: smtpChecks });
-      db.cacheDomain(domain, false, DAY);
       return store(build({ email, result: 'deliverable', reason: 'mailbox_exists', checks: smtpChecks }));
     }
     if (verdict.verdict === 'missing' || verdict.verdict === 'full' || verdict.verdict === 'disabled') {
@@ -155,7 +199,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe }) {
     return answer;
   }
 
-  return { verify, lookupMx };
+  return { verify, runRetries, lookupMx };
 }
 
 function build({ email, result, reason, checks, didYouMean = null }) {
@@ -171,6 +215,7 @@ function build({ email, result, reason, checks, didYouMean = null }) {
       ...checks,
     },
     did_you_mean: didYouMean,
+    retry_after: null,
     cached: false,
     checked_at: new Date().toISOString(),
   };
