@@ -24,6 +24,9 @@ server.listen(config.port, config.host, () => {
 // Credit paid top-ups whose buyer never came back to the return page.
 if (stripe.enabled) setInterval(() => { stripe.sweep().catch(() => {}); }, 10 * 60_000).unref();
 
+// Ask again about addresses whose mail server said "try later".
+setInterval(() => { verifier.runRetries().catch((err) => console.error(`retries failed: ${err.message}`)); }, 5000).unref();
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close(() => { db.close(); process.exit(0); });

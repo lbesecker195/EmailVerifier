@@ -103,7 +103,8 @@ function CHECK_FORM(config) {
       }
       badge.className = 'v-badge ' + d.result; badge.textContent = LABEL[d.result] || d.result;
       document.getElementById('v-email').textContent = d.email;
-      document.getElementById('v-why').textContent = d.explanation + (d.did_you_mean ? ' Did you mean ' + d.did_you_mean + '?' : '');
+      document.getElementById('v-why').textContent = d.explanation + (d.did_you_mean ? ' Did you mean ' + d.did_you_mean + '?' : '') +
+        (d.retry_after ? ' We will ask again in about ' + Math.ceil(d.retry_after / 60) + ' min; check again after that.' : '');
       const c = d.checks || {};
       checks.append(
         row('Reason', d.reason),
@@ -218,6 +219,7 @@ export function docs(config) {
 <tr><td><code>reason</code></td><td><code>mailbox_exists</code>, <code>mailbox_not_found</code>, <code>mailbox_full</code>, <code>mailbox_disabled</code>, <code>invalid_syntax</code>, <code>domain_not_found</code>, <code>no_mx_records</code>, <code>domain_accepts_no_mail</code>, <code>accept_all</code>, <code>greylisted</code>, <code>temporary_failure</code>, <code>catch_all_unclear</code> (the mailbox was accepted, but the server would not say whether it accepts everything), <code>smtp_blocked</code>, <code>smtp_rejected_unclear</code>, <code>smtp_timeout</code>, <code>smtp_unreachable</code>, <code>dns_error</code></td></tr>
 <tr><td><code>checks</code></td><td><code>syntax</code>, <code>domain</code>, <code>mx_found</code>, <code>mx_host</code>, <code>smtp_connected</code>, <code>smtp_code</code>, <code>catch_all</code>, <code>disposable</code>, <code>role_account</code>, <code>free_provider</code></td></tr>
 <tr><td><code>did_you_mean</code></td><td>A corrected address when the domain cannot take mail and looks like a typo of a common one, else <code>null</code></td></tr>
+<tr><td><code>retry_after</code></td><td>Seconds until we ask the mail server again, when it said to try later, else <code>null</code>. Repeat the call after that to get the new answer</td></tr>
 <tr><td><code>cached</code></td><td><code>true</code> when the verdict came from a recent check of the same address</td></tr>
 <tr><td><code>cost_usd</code>, <code>balance_usd</code></td><td>What this call cost and what is left. Also in the <code>X-Cost-Usd</code> and <code>X-Balance-Usd</code> headers</td></tr></table>
 
@@ -368,7 +370,8 @@ Names and companies sent here are retained (see ${b}/privacy).
 - \`cost_usd\`, \`balance_usd\` (also headers X-Cost-Usd, X-Balance-Usd)
 
 Send to \`deliverable\`. Never send to \`undeliverable\`. \`accept_all\` cannot be confirmed from outside
-(normal for many companies). \`unknown\` is not charged; retry later.
+(normal for many companies). \`unknown\` is not charged; when \`retry_after\` is a number we are asking the
+mail server again by ourselves, so repeat the call after that many seconds.
 
 ## Other endpoints
 
@@ -408,6 +411,7 @@ export function openapi(config) {
       explanation: { type: 'string' },
       checks,
       did_you_mean: { type: ['string', 'null'] },
+      retry_after: { type: ['integer', 'null'], description: 'Seconds until we ask the mail server again, when it said to try later.' },
       cached: { type: 'boolean' },
       checked_at: { type: 'string', format: 'date-time' },
       cost_usd: { type: 'number', example: 0.00001 },

@@ -75,3 +75,74 @@ test('a 4xx before the recipient step is temporary, a 5xx is a block', async () 
     assert.equal((await verifier.verify(JANE)).reason, 'smtp_blocked');
   });
 });
+
+/** The same, with a clock the test moves by hand. */
+async function withClock(smtpOptions, fn, overrides) {
+  let now = 1_000_000;
+  const smtp = await fakeSmtp(smtpOptions);
+  const db = openDb(':memory:');
+  const config = baseConfig({ smtpPort: smtp.port, smtpTimeoutMs: 300, ...overrides });
+  const resolver = fakeResolver({ 'acme.test': [{ exchange: '127.0.0.1', priority: 10 }] });
+  const verifier = createVerifier({ config, db, resolver, clock: () => now });
+  try { await fn({ smtp, db, verifier, later: (s) => { now += s * 1000; } }); } finally { await smtp.close(); db.close(); }
+}
+
+test('a greylisted address is retried in the background and the next call gets the verdict', async () => {
+  let t = 0;
+  const met = {};
+  // Turns away each recipient for its first minute, like a greylisting server.
+  const rcpt = (a) => {
+    met[a] ??= t;
+    if (t - met[a] < 60) return '451 4.7.1 Greylisted, try again later';
+    return a === JANE ? '250 OK' : '550 5.1.1 User unknown';
+  };
+  await withClock({ rcpt }, async ({ verifier, db, later }) => {
+    const first = await verifier.verify(JANE);
+    assert.equal(first.reason, 'greylisted');
+    assert.equal(first.retry_after, 120);
+
+    await verifier.runRetries();
+    assert.equal(db.pendingRetries(), 1, 'not due yet');
+
+    later(120);
+    t = 120;
+    await verifier.runRetries();
+    const second = await verifier.verify(JANE);
+    assert.equal(second.result, 'deliverable', 'the first retry settles it: the made-up address had knocked too');
+    assert.equal(second.cached, true, 'answered without asking again');
+    assert.equal(second.retry_after, null);
+    assert.equal(db.pendingRetries(), 0);
+  });
+});
+
+test('retries stop after the last delay, and a repeat call does not push them back', async () => {
+  await withClock({ rcpt: () => '451 4.3.0 Try again later' }, async ({ verifier, db, smtp, later }) => {
+    assert.equal((await verifier.verify(JANE)).retry_after, 120);
+    later(30);
+    assert.equal((await verifier.verify(JANE)).retry_after, 90);
+    const asked = () => smtp.seen.filter((l) => l === `RCPT TO:<${JANE}>`).length;
+    const before = asked();
+    for (const s of [90, 600, 1800, 9999]) { later(s); await verifier.runRetries(); }
+    assert.equal(asked() - before, 3);
+    assert.equal(db.pendingRetries(), 0);
+  });
+});
+
+test('a verdict from a caller cancels the retry, and refusals are never retried', async () => {
+  let busy = true;
+  await withClock({ rcpt: (a) => (busy ? '451 Try later' : a === JANE ? '250 OK' : '550 5.1.1 User unknown') }, async ({ verifier, db }) => {
+    await verifier.verify(JANE);
+    assert.equal(db.pendingRetries(), 1);
+    busy = false;
+    assert.equal((await verifier.verify(JANE)).result, 'deliverable');
+    assert.equal(db.pendingRetries(), 0);
+  });
+  await withClock({ rcpt: () => '550 5.7.1 Client host blocked using Spamhaus' }, async ({ verifier, db }) => {
+    assert.equal((await verifier.verify(JANE)).retry_after, null);
+    assert.equal(db.pendingRetries(), 0);
+  });
+  await withClock({ rcpt: () => '451 Try later' }, async ({ verifier, db }) => {
+    assert.equal((await verifier.verify(JANE)).retry_after, null);
+    assert.equal(db.pendingRetries(), 0);
+  }, { retryDelaysSec: [] });
+});

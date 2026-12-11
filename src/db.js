@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS email_cache (
   expires_at INTEGER NOT NULL
 );
 
+-- Addresses whose server said "try later", and when to ask it again (ms since the epoch).
+CREATE TABLE IF NOT EXISTS retries (
+  email TEXT PRIMARY KEY,
+  attempt INTEGER NOT NULL,
+  due_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS retries_due ON retries(due_at);
+
 CREATE TABLE IF NOT EXISTS domain_cache (
   domain TEXT PRIMARY KEY,
   catch_all INTEGER NOT NULL,
@@ -120,6 +128,11 @@ export function openDb(file) {
     putCache: db.prepare('INSERT INTO email_cache (email, result, payload, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO UPDATE SET result = excluded.result, payload = excluded.payload, expires_at = excluded.expires_at'),
     getDomain: db.prepare('SELECT catch_all FROM domain_cache WHERE domain = ? AND expires_at > ?'),
     putDomain: db.prepare('INSERT INTO domain_cache (domain, catch_all, expires_at) VALUES (?, ?, ?) ON CONFLICT (domain) DO UPDATE SET catch_all = excluded.catch_all, expires_at = excluded.expires_at'),
+    getRetry: db.prepare('SELECT * FROM retries WHERE email = ?'),
+    countRetries: db.prepare('SELECT COUNT(*) AS n FROM retries'),
+    putRetry: db.prepare('INSERT INTO retries (email, attempt, due_at) VALUES (?, ?, ?) ON CONFLICT (email) DO UPDATE SET attempt = excluded.attempt, due_at = excluded.due_at'),
+    dropRetry: db.prepare('DELETE FROM retries WHERE email = ?'),
+    dueRetries: db.prepare('SELECT * FROM retries WHERE due_at <= ? ORDER BY due_at LIMIT ?'),
     insertTopup: db.prepare('INSERT INTO topups (session_id, account_id, amount_micro, created_at) VALUES (?, ?, ?, ?)'),
     getTopup: db.prepare('SELECT * FROM topups WHERE session_id = ?'),
     pendingTopups: db.prepare("SELECT * FROM topups WHERE account_id = ? AND status = 'pending' AND created_at > ? ORDER BY created_at DESC LIMIT 5"),
@@ -181,6 +194,12 @@ export function openDb(file) {
     cacheDomain(domain, catchAll, ttlMs) {
       q.putDomain.run(domain, catchAll ? 1 : 0, Date.now() + ttlMs);
     },
+
+    retryFor: (email) => q.getRetry.get(email) || null,
+    pendingRetries: () => q.countRetries.get().n,
+    putRetry: (email, attempt, dueAt) => q.putRetry.run(email, attempt, dueAt),
+    dropRetry: (email) => q.dropRetry.run(email),
+    dueRetries: (at, limit) => q.dueRetries.all(at, limit),
 
     createTopup: (sessionId, accountId, micro) => q.insertTopup.run(sessionId, accountId, micro, now()),
     topup: (sessionId) => q.getTopup.get(sessionId) || null,
