@@ -5,10 +5,10 @@
 #   deploy/deploy.sh --domain verify.example.com --email you@example.com   # first time
 #   deploy/deploy.sh                                                         # every time after
 #
-# HOST defaults to the ssh alias actuallyHostThemAll. Flags pass through to install.sh.
+# HOST defaults to the ssh alias loganBesecker. Flags pass through to install.sh.
 
 set -euo pipefail
-HOST=${HOST:-actuallyHostThemAll}
+HOST=${HOST:-loganBesecker}
 APP_DIR=/var/www/HoneyTrap/EmailVerifier
 cd "$(dirname "$0")/.."
 
