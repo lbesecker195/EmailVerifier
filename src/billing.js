@@ -21,14 +21,32 @@ export function keyFrom(req) {
   return null;
 }
 
+export const WEBHOOK_PATH = '/v1/stripe/webhook';
+const WEBHOOK_EVENTS = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'];
+
+/** True when `header` (Stripe-Signature) signs these exact bytes with `secret`, within Stripe's own 5 minutes. */
+export function signedByStripe(raw, header, secret, now = Date.now()) {
+  const parts = String(header || '').split(',').map((p) => p.trim().split('='));
+  const t = parts.find(([k]) => k === 't')?.[1] || '';
+  if (!secret || !/^\d+$/.test(t) || Math.abs(now / 1000 - Number(t)) > 300) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.`).update(raw).digest();
+  return parts.some(([k, v]) => {
+    const given = k === 'v1' ? Buffer.from(v || '', 'hex') : null;
+    return given?.length === expected.length && crypto.timingSafeEqual(given, expected);
+  });
+}
+
 /**
- * Card top-ups through Stripe Checkout, with no webhook: a session is credited when
- * the buyer lands on the return page, or the next time the account is read. Every
- * session is tagged metadata.app = "email_verifier" so the other apps sharing the
- * Stripe account leave it alone.
+ * Card top-ups through Stripe Checkout. Stripe's webhook credits a session as soon as it is paid.
+ * The return page, reading the account and a slow timer ask Stripe as well, so a lost event costs
+ * the buyer nothing. Every session is tagged metadata.app = "email_verifier": the other apps on the
+ * Stripe account leave ours alone, and we leave theirs, though every endpoint is sent them all.
  */
 export function createStripe({ config, db, fetchImpl = globalThis.fetch }) {
   const enabled = Boolean(config.stripeSecretKey);
+  const webhookEnabled = enabled && Boolean(config.stripeWebhookSecret);
+  // With the webhook on, the timer only catches what it missed.
+  const sweepMinutes = webhookEnabled ? 360 : 10;
   const APP = 'email_verifier';
 
   async function api(method, path, params) {
@@ -77,19 +95,57 @@ export function createStripe({ config, db, fetchImpl = globalThis.fetch }) {
     return session;
   }
 
-  /** Ask Stripe whether a session is paid, and credit it once if so. */
-  async function settle(sessionId) {
-    const row = db.topup(sessionId);
-    if (!row) return { status: 'not_found' };
-    if (row.status === 'credited') return { status: 'credited', row };
-    const session = await api('GET', `checkout/sessions/${encodeURIComponent(sessionId)}`);
+  /** Act on a session as Stripe describes it: credit it once if paid, close it if it expired. */
+  function apply(row, session) {
     const ours = session.metadata?.app === APP && String(session.metadata?.account_id) === String(row.account_id);
     if (session.payment_status === 'paid' && ours && session.currency === 'usd' && Number.isInteger(session.amount_subtotal)) {
       // Cents to micro-USD: what the buyer paid for, after any quantity change on Stripe's page.
-      db.creditTopup(sessionId, session.amount_subtotal * 10_000);
-      return { status: 'credited', row: db.topup(sessionId) };
+      db.creditTopup(row.session_id, session.amount_subtotal * 10_000);
+      return { status: 'credited', row: db.topup(row.session_id) };
     }
-    return { status: session.status === 'expired' ? 'expired' : 'pending', row };
+    if (session.status === 'expired') {
+      db.expireTopup(row.session_id);
+      return { status: 'expired', row };
+    }
+    return { status: 'pending', row };
+  }
+
+  /** Ask Stripe about a session, unless it is already credited or expired. */
+  async function settle(sessionId) {
+    const row = db.topup(sessionId);
+    if (!row) return { status: 'not_found' };
+    if (row.status !== 'pending') return { status: row.status, row };
+    return apply(row, await api('GET', `checkout/sessions/${encodeURIComponent(sessionId)}`));
+  }
+
+  /** One signed event. Returns what became of it; anything that is not our top-up is 'ignored'. */
+  function handleEvent(event) {
+    const session = event?.data?.object;
+    if (!WEBHOOK_EVENTS.includes(event?.type) || session?.metadata?.app !== APP) return 'ignored';
+    const row = db.topup(String(session.id));
+    if (!row) return 'ignored';
+    return row.status === 'pending' ? apply(row, session).status : row.status;
+  }
+
+  /**
+   * Have Stripe send its events here. Stripe tells the signing secret once, when the endpoint is
+   * made, so `secret` is only in the answer then.
+   */
+  async function ensureWebhook() {
+    const url = config.baseUrl + WEBHOOK_PATH;
+    const events = Object.fromEntries(WEBHOOK_EVENTS.map((e, i) => [`enabled_events[${i}]`, e]));
+    const { data } = await api('GET', 'webhook_endpoints?limit=100');
+    const existing = data.find((e) => e.url === url);
+    if (!existing) {
+      const made = await api('POST', 'webhook_endpoints', { url, ...events, description: `${config.brand} top-ups`, 'metadata[app]': APP });
+      return { status: 'created', id: made.id, url, secret: made.secret };
+    }
+    if (!config.stripeWebhookSecret) {
+      throw new Error(`Stripe already sends events to ${url} (${existing.id}), but its signing secret is not in STRIPE_WEBHOOK_SECRET. Copy it from the Stripe dashboard, or delete that endpoint there and run this again.`);
+    }
+    if (existing.status === 'enabled' && WEBHOOK_EVENTS.every((e) => existing.enabled_events.includes(e))) return { status: 'unchanged', id: existing.id, url };
+    await api('POST', `webhook_endpoints/${existing.id}`, { ...events, disabled: 'false' });
+    return { status: 'updated', id: existing.id, url };
   }
 
   const settleAll = async (rows) => {
@@ -107,8 +163,8 @@ export function createStripe({ config, db, fetchImpl = globalThis.fetch }) {
   /** The same for every account; run on a timer so a buyer who closed the tab is still credited. */
   async function sweep() {
     if (!enabled) return;
-    await settleAll(db.allPendingTopups(new Date(Date.now() - 86400_000).toISOString()));
+    await settleAll(db.allPendingTopups(new Date(Date.now() - 2 * 86400_000).toISOString()));
   }
 
-  return { enabled, step, checksPerStep, checkout, settle, reconcile, sweep };
+  return { enabled, webhookEnabled, sweepMinutes, step, checksPerStep, checkout, settle, handleEvent, ensureWebhook, reconcile, sweep };
 }

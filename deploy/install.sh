@@ -77,6 +77,8 @@ PROBE_MAIL_FROM=verify@${helo:-$DOMAIN}
 STARTING_CREDIT_MICRO=100000
 # Card top-ups; leave empty to keep them off. Sessions are tagged metadata.app=email_verifier.
 STRIPE_SECRET_KEY=
+# Filled in by: npm run webhook -- $ENV_FILE
+STRIPE_WEBHOOK_SECRET=
 SSA_UID=
 EOF
   ok "wrote a new env file (HELO ${helo:-$DOMAIN})"

@@ -10,6 +10,7 @@
     "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
     "limit": "node --disable-warning=ExperimentalWarning scripts/limit.js",
+    "webhook": "node --disable-warning=ExperimentalWarning scripts/stripe-webhook.js",
     "stats": "node --disable-warning=ExperimentalWarning scripts/stats.js",
     "bench": "node --disable-warning=ExperimentalWarning bench/run.js",
     "compare": "node --disable-warning=ExperimentalWarning bench/compare.js"

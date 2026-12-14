@@ -18,11 +18,11 @@ const server = http.createServer((req, res) => { handle(req, res); });
 server.requestTimeout = 75_000;
 server.headersTimeout = 20_000;
 server.listen(config.port, config.host, () => {
-  console.log(`${config.brand} on http://${config.host}:${config.port} (base ${config.baseUrl}; smtp probe ${config.smtpProbe ? `on, helo ${config.heloName}` : 'off'}; stripe ${stripe.enabled ? 'on' : 'off'})`);
+  console.log(`${config.brand} on http://${config.host}:${config.port} (base ${config.baseUrl}; smtp probe ${config.smtpProbe ? `on, helo ${config.heloName}` : 'off'}; stripe ${stripe.enabled ? `on, webhook ${stripe.webhookEnabled ? 'on' : 'off'}` : 'off'})`);
 });
 
-// Credit paid top-ups whose buyer never came back to the return page.
-if (stripe.enabled) setInterval(() => { stripe.sweep().catch(() => {}); }, 10 * 60_000).unref();
+// Credit paid top-ups that neither Stripe's webhook nor the return page has.
+if (stripe.enabled) setInterval(() => { stripe.sweep().catch(() => {}); }, stripe.sweepMinutes * 60_000).unref();
 
 // Ask again about addresses whose mail server said "try later".
 setInterval(() => { verifier.runRetries().catch((err) => console.error(`retries failed: ${err.message}`)); }, 5000).unref();

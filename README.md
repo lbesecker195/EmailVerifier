@@ -20,6 +20,17 @@ PORT=4050 npm start          # http://localhost:4050
 Deploy: `deploy/deploy.sh --domain <host> --email <le-contact>` rsyncs to the box and runs
 `deploy/install.sh` (own user, unit, nginx site, port 4110; installs no packages).
 
+Card top-ups need `STRIPE_SECRET_KEY` in `/etc/email-verifier.env`. To have Stripe report each payment
+as it clears, deploy, then run this on the box once, as root:
+
+```bash
+cd /var/www/HoneyTrap/EmailVerifier
+npm run webhook -- /etc/email-verifier.env     # makes the endpoint, saves its signing secret
+systemctl restart email-verifier
+```
+
+Without it a timer asks Stripe about every unpaid checkout every 10 minutes; with it, every 6 hours.
+
 The probe's reputation is its IP's: set `PROBE_HELO` to the name the IP's PTR record gives. Answers
 are cached (7 days deliverable, 30 undeliverable) and probes are capped per MX host.
 
