@@ -168,6 +168,7 @@ export function openDb(file) {
     tryUse: db.prepare('INSERT INTO try_usage (client, day, count) VALUES (?, ?, 1) ON CONFLICT (client, day) DO UPDATE SET count = count + 1 WHERE count < ?'),
     tryCount: db.prepare('SELECT count FROM try_usage WHERE client = ? AND day = ?'),
     tryPrune: db.prepare('DELETE FROM try_usage WHERE day < ?'),
+    markExpired: db.prepare("UPDATE topups SET status = 'expired' WHERE session_id = ? AND status = 'pending'"),
     markCredited: db.prepare("UPDATE topups SET status = 'credited', credited_at = ?, amount_micro = ? WHERE session_id = ? AND status = 'pending'"),
   };
 
@@ -250,6 +251,7 @@ export function openDb(file) {
     topup: (sessionId) => q.getTopup.get(sessionId) || null,
     pendingTopups: (accountId, sinceIso) => q.pendingTopups.all(accountId, sinceIso),
     allPendingTopups: (sinceIso) => q.allPendingTopups.all(sinceIso),
+    expireTopup: (sessionId) => q.markExpired.run(sessionId),
     /** Count one use of the check form; false (and nothing counted) once `max` is reached that day. */
     tryUse(client, day, max) {
       if (day !== lastTryDay) { q.tryPrune.run(day); lastTryDay = day; }

@@ -37,6 +37,8 @@ export function loadConfig(env = process.env) {
     minTopupUsd: 5,
     maxTopupUsd: 500,
     stripeSecretKey: env.STRIPE_SECRET_KEY || '',
+    // Signs the events Stripe sends; `npm run webhook` fetches it. Empty: no webhook, a timer asks instead.
+    stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
 
     // Abuse limits.
     perKeyPerMinute: Number(env.PER_KEY_PER_MINUTE || 120),

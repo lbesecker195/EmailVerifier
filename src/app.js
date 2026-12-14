@@ -1,10 +1,12 @@
 import { parseAddress } from './address.js';
 import { contactSignals } from './contact.js';
 import { RateLimiter, ipBucket } from './limits.js';
-import { newKey, hashKey, keyFrom, usd } from './billing.js';
+import { newKey, hashKey, keyFrom, usd, signedByStripe, WEBHOOK_PATH } from './billing.js';
 import * as pages from './pages.js';
 
 const MAX_BODY = 16 * 1024;
+// What nginx lets through (deploy/nginx-site.conf).
+const WEBHOOK_MAX_BODY = 32 * 1024;
 const FIELD_MAX = 200;
 
 class HttpError extends Error {
@@ -19,16 +21,20 @@ export function createApp({ config, db, verifier, stripe, analytics, clock = () 
 
   const clientIp = (req) => (config.trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress || '';
 
-  async function readBody(req) {
-    if (req.method !== 'POST') return {};
+  async function readRaw(req, max = MAX_BODY) {
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BODY) throw new HttpError(413, 'body_too_large', 'Request body is over 16 KB.');
+      if (size > max) throw new HttpError(413, 'body_too_large', `Request body is over ${max / 1024} KB.`);
       chunks.push(chunk);
     }
-    const text = Buffer.concat(chunks).toString('utf8').trim();
+    return Buffer.concat(chunks);
+  }
+
+  async function readBody(req) {
+    if (req.method !== 'POST') return {};
+    const text = (await readRaw(req)).toString('utf8').trim();
     if (!text) return {};
     const type = String(req.headers['content-type'] || '');
     if (type.includes('application/x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(text));
@@ -231,6 +237,19 @@ export function createApp({ config, db, verifier, stripe, analytics, clock = () 
     return pages.message(config, 'Top-up pending', '<p>The payment has not cleared yet. Your balance is credited automatically once it does; reading <code>GET /v1/account</code> also checks.</p>');
   }
 
+  /** Stripe's events. Any answer but a 2xx makes Stripe send the event again later. */
+  async function stripeWebhook(req) {
+    if (!stripe.webhookEnabled) throw new HttpError(503, 'webhook_off', 'The payment webhook is not switched on.');
+    const raw = await readRaw(req, WEBHOOK_MAX_BODY);
+    if (!signedByStripe(raw, req.headers['stripe-signature'], config.stripeWebhookSecret)) {
+      throw new HttpError(400, 'invalid_signature', 'This event is not signed by Stripe for this endpoint.');
+    }
+    const event = JSON.parse(raw.toString('utf8'));
+    const outcome = stripe.handleEvent(event);
+    if (outcome !== 'ignored') console.log(`stripe ${event.type} ${event.data.object.id}: ${outcome}`);
+    return [200, { received: true }];
+  }
+
   // ---- dispatch ----------------------------------------------------------------------------
 
   const API = {
@@ -264,6 +283,8 @@ export function createApp({ config, db, verifier, stripe, analytics, clock = () 
           'Access-Control-Expose-Headers': 'X-Cost-Usd, X-Balance-Usd',
         };
         if (req.method === 'OPTIONS') return send(204, '', 'text/plain', cors);
+        // Before the body is parsed: the signature covers the exact bytes sent.
+        if (req.method === 'POST' && path === WEBHOOK_PATH) return json(...(await stripeWebhook(req)));
         const params = { ...Object.fromEntries(url.searchParams), ...(await readBody(req)) };
         const route = API[`${req.method} ${path}`];
         if (route) {

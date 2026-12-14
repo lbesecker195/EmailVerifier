@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
@@ -7,10 +8,13 @@ import { createStripe } from '../src/billing.js';
 import { createVerifier } from '../src/verify.js';
 import { baseConfig, fakeResolver } from './helpers.js';
 
+const WHSEC = 'whsec_test_fake';
+
 /** A Stripe stand-in: records every request; sessions are paid by calling pay(id, quantity). */
 function fakeStripe() {
   const sessions = new Map();
   const calls = [];
+  const endpoints = [];
   let n = 0;
   const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
   async function fetchImpl(url, { method, body }) {
@@ -28,12 +32,20 @@ function fakeStripe() {
       sessions.set(id, s);
       return reply(200, s);
     }
+    if (path === 'webhook_endpoints' && method === 'GET') return reply(200, { data: endpoints });
+    if (path === 'webhook_endpoints') {
+      const events = Object.keys(params).filter((k) => k.startsWith('enabled_events[')).map((k) => params[k]);
+      const e = { id: `we_${endpoints.length + 1}`, url: params.url, status: 'enabled', enabled_events: events };
+      endpoints.push(e);
+      return reply(200, { ...e, secret: WHSEC });
+    }
+    if (path.startsWith('webhook_endpoints/')) return reply(200, {});
     const m = /^checkout\/sessions\/(.+)$/.exec(path);
     if (method === 'GET' && m && sessions.has(decodeURIComponent(m[1]))) return reply(200, sessions.get(decodeURIComponent(m[1])));
     return reply(404, { error: { message: 'No such session' } });
   }
   return {
-    fetchImpl, calls, sessions,
+    fetchImpl, calls, sessions, endpoints,
     pay(id, quantity) {
       const s = sessions.get(id);
       if (quantity) s.amount_subtotal = quantity * s.unit;
@@ -43,8 +55,8 @@ function fakeStripe() {
   };
 }
 
-async function setup() {
-  const config = baseConfig({ stripeSecretKey: 'sk_test_fake', keysPerIpPerHour: 1000, smtpProbe: false });
+async function setup(extra = {}) {
+  const config = baseConfig({ stripeSecretKey: 'sk_test_fake', keysPerIpPerHour: 1000, smtpProbe: false, ...extra });
   const db = openDb(':memory:');
   const fake = fakeStripe();
   const stripe = createStripe({ config, db, fetchImpl: fake.fetchImpl });
@@ -59,7 +71,18 @@ async function setup() {
     const text = await res.text();
     try { return { status: res.status, data: JSON.parse(text) }; } catch { return { status: res.status, data: text }; }
   };
-  return { config, db, fake, stripe, server, call, close: () => { server.close(); db.close(); } };
+  /** Deliver an event the way Stripe does, about the session as it is now. */
+  const deliver = async (type, id, { secret = WHSEC, at = Date.now(), tamper = (s) => s } = {}) => {
+    const body = JSON.stringify({ id: 'evt_1', type, data: { object: fake.sessions.get(id) } }, null, 2);
+    const time = Math.floor(at / 1000);
+    const sig = crypto.createHmac('sha256', secret).update(`${time}.${body}`).digest('hex');
+    const res = await fetch(`${base}/v1/stripe/webhook`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${time},v1=${'0'.repeat(64)},v1=${sig}` }, body: tamper(body),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+  const gets = () => fake.calls.filter((c) => c.method === 'GET').length;
+  return { config, db, fake, stripe, server, call, deliver, gets, close: () => { server.close(); db.close(); } };
 }
 
 test('a top-up is one $5 line item times the quantity, tagged for this app', async () => {
@@ -170,5 +193,113 @@ test('the pricing page sells credit in $5 steps', async () => {
     assert.doesNotMatch(page, /value="7"/);
     const spec = (await t.call('GET', '/openapi.json')).data;
     assert.equal(spec.paths['/v1/topup'].post.requestBody.content['application/json'].schema.properties.amount_usd.multipleOf, 5);
+  } finally { t.close(); }
+});
+
+const COMPLETED = 'checkout.session.completed';
+const buy = async (t, email, amount = 5) => {
+  const key = (await t.call('POST', '/v1/keys', { body: { email } })).data.api_key;
+  const id = (await t.call('POST', '/v1/topup', { key, body: { amount_usd: amount } })).data.session_id;
+  return { key, id, balance: async () => (await t.call('GET', '/v1/account', { key })).data.balance_usd };
+};
+
+test('a signed event credits what was paid, once, without asking Stripe', async () => {
+  const t = await setup({ stripeWebhookSecret: WHSEC });
+  try {
+    const b = await buy(t, 'hook@example.com');
+    t.fake.pay(b.id, 4);
+    assert.deepEqual(await t.deliver(COMPLETED, b.id), { status: 200, data: { received: true } });
+    assert.equal((await t.deliver(COMPLETED, b.id)).status, 200, 'Stripe may send an event twice');
+    assert.equal(await b.balance(), 20.1);
+    await t.stripe.sweep();
+    assert.match((await t.call('GET', `/topup/return?session_id=${b.id}`)).data, /\$20\.00 \(2,000,000 checks\) was added/);
+    assert.equal(t.gets(), 0);
+  } finally { t.close(); }
+});
+
+test('an event that is unsigned, altered, old or signed with another secret credits nothing', async () => {
+  const t = await setup({ stripeWebhookSecret: WHSEC });
+  try {
+    const b = await buy(t, 'forged@example.com');
+    const unpaid = await t.deliver(COMPLETED, b.id, { tamper: (s) => s.replace('"unpaid"', '"paid"') });
+    assert.equal(unpaid.status, 400);
+    assert.equal(unpaid.data.error, 'invalid_signature');
+    t.fake.sessions.get(b.id).payment_status = 'paid';
+    assert.equal((await t.deliver(COMPLETED, b.id, { secret: 'whsec_other' })).status, 400);
+    assert.equal((await t.deliver(COMPLETED, b.id, { at: Date.now() - 10 * 60_000 })).status, 400);
+    assert.equal((await t.call('POST', '/v1/stripe/webhook', { body: { type: COMPLETED } })).status, 400);
+    assert.equal(t.db.topup(b.id).status, 'pending');
+  } finally { t.close(); }
+});
+
+test('other apps on the Stripe account, and sessions unknown here, are acknowledged and left alone', async () => {
+  const t = await setup({ stripeWebhookSecret: WHSEC });
+  try {
+    const b = await buy(t, 'shared@example.com');
+    t.fake.pay(b.id);
+    t.fake.sessions.get(b.id).metadata.app = 'rnews';
+    assert.equal((await t.deliver(COMPLETED, b.id)).status, 200);
+    t.fake.sessions.set('cs_unknown', { id: 'cs_unknown', payment_status: 'paid', currency: 'usd', amount_subtotal: 500, metadata: { app: 'email_verifier', account_id: '1' } });
+    assert.equal((await t.deliver(COMPLETED, 'cs_unknown')).status, 200);
+    assert.equal(t.db.raw.prepare("SELECT COUNT(*) n FROM ledger WHERE kind = 'topup'").get().n, 0);
+  } finally { t.close(); }
+});
+
+test('a payment that clears later is credited when it clears', async () => {
+  const t = await setup({ stripeWebhookSecret: WHSEC });
+  try {
+    const b = await buy(t, 'bank@example.com');
+    t.fake.sessions.get(b.id).status = 'complete';
+    await t.deliver(COMPLETED, b.id);
+    assert.equal(await b.balance(), 0.1);
+    t.fake.pay(b.id);
+    await t.deliver('checkout.session.async_payment_succeeded', b.id);
+    assert.equal(await b.balance(), 5.1);
+  } finally { t.close(); }
+});
+
+test('an expired checkout is not asked about again, told by an event or found by the timer', async () => {
+  const t = await setup({ stripeWebhookSecret: WHSEC });
+  try {
+    const told = await buy(t, 'told@example.com');
+    t.fake.sessions.get(told.id).status = 'expired';
+    await t.deliver('checkout.session.expired', told.id);
+    await t.stripe.sweep();
+    assert.equal(t.gets(), 0);
+    assert.equal((await t.call('GET', `/v1/topup/${told.id}`, { key: told.key })).data.status, 'expired');
+
+    const found = await buy(t, 'found@example.com');
+    t.fake.sessions.get(found.id).status = 'expired';
+    for (let i = 0; i < 3; i++) await t.stripe.sweep();
+    assert.equal(t.gets(), 1);
+  } finally { t.close(); }
+});
+
+test('with no signing secret the webhook is closed and the timer runs every 10 minutes', async () => {
+  const t = await setup();
+  try {
+    const b = await buy(t, 'closed@example.com');
+    t.fake.pay(b.id);
+    assert.equal((await t.deliver(COMPLETED, b.id)).status, 503, 'Stripe retries a 503');
+    assert.equal(t.db.topup(b.id).status, 'pending');
+    assert.equal(t.stripe.sweepMinutes, 10);
+  } finally { t.close(); }
+});
+
+test('the endpoint is made once, and only its creation tells the secret', async () => {
+  const t = await setup();
+  try {
+    const made = await t.stripe.ensureWebhook();
+    assert.equal(made.status, 'created');
+    assert.equal(made.secret, WHSEC);
+    assert.equal(t.fake.endpoints[0].url, `${t.config.baseUrl}/v1/stripe/webhook`);
+    assert.deepEqual(t.fake.endpoints[0].enabled_events, [COMPLETED, 'checkout.session.async_payment_succeeded', 'checkout.session.expired']);
+    await assert.rejects(t.stripe.ensureWebhook(), /STRIPE_WEBHOOK_SECRET/);
+
+    const ready = createStripe({ config: { ...t.config, stripeWebhookSecret: WHSEC }, db: t.db, fetchImpl: t.fake.fetchImpl });
+    assert.deepEqual(await ready.ensureWebhook(), { status: 'unchanged', id: 'we_1', url: `${t.config.baseUrl}/v1/stripe/webhook` });
+    t.fake.endpoints[0].status = 'disabled';
+    assert.equal((await ready.ensureWebhook()).status, 'updated');
+    assert.equal(t.fake.endpoints.length, 1);
   } finally { t.close(); }
 });
