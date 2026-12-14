@@ -265,3 +265,27 @@ test('an older database gains the rate limit column, and the limit command sets 
     assert.match(run('1', 'default').stdout, /default \(120 a minute\)/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('only accounts and payments wait for the disk', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ev-sync-'));
+  const d = openDb(path.join(dir, 'verifier.db'));
+  try {
+    const level = () => d.raw.prepare('PRAGMA synchronous').get().synchronous; // 1 NORMAL, 2 FULL
+    let during = null;
+    d.raw.function('sync_level', () => { during = level(); return 1; });
+    d.raw.exec('CREATE TEMP TRIGGER seen AFTER INSERT ON main.ledger BEGIN SELECT sync_level(); END');
+    assert.equal(level(), 1);
+    const account = { email: 'a@acme.test', keyHash: 'h', keyPrefix: 'p', startingCredit: 5, ip: '' };
+    const { id } = d.createAccount(account);
+    assert.equal(during, 2);
+    assert.equal(level(), 1);
+    assert.throws(() => d.createAccount(account)); // the same key twice
+    assert.equal(level(), 1);
+    during = null;
+    d.createTopup('cs_1', id, 100);
+    assert.equal(d.creditTopup('cs_1', 100), true);
+    assert.equal(during, 2);
+    assert.equal(level(), 1);
+    assert.equal(d.accountById(id).balance_micro, 105);
+  } finally { d.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
