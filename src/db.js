@@ -173,9 +173,17 @@ export function openDb(file) {
 
   let lastTryDay = null;
 
+  // Waiting for the disk on every write holds the service to about 3,600 checks a minute. With NORMAL a
+  // power cut can lose the last few checks logged, never the database.
+  db.exec('PRAGMA synchronous = NORMAL');
+
+  /** For accounts and payments: all or nothing, and on the disk before it returns. */
   function tx(fn) {
-    db.exec('BEGIN IMMEDIATE');
-    try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    db.exec('PRAGMA synchronous = FULL');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    } finally { db.exec('PRAGMA synchronous = NORMAL'); }
   }
 
   return {
