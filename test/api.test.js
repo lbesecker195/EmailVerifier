@@ -1,6 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.js';
 import { createVerifier } from '../src/verify.js';
 import { createApp } from '../src/app.js';
@@ -217,6 +222,46 @@ test('key creation and verify calls are rate limited', async () => {
     assert.equal(a.result, 'unknown');
     assert.equal(a.reason, 'smtp_probe_disabled');
     assert.equal((await v()).status, 200);
+    const over = await v();
+    assert.equal(over.status, 429);
+    assert.match((await over.json()).message, /Over 2 requests/);
+
+    // An account with its own limit is held to that one, from the next request on.
+    const mine = () => fetch(`${url}/v1/account`, { headers: { 'X-Api-Key': first.api_key } }).then((r) => r.json());
+    assert.equal((await mine()).requests_per_minute, 2);
+    const [{ id }] = d.accountsByEmail('k1@example.com');
+    assert.ok(d.setPerMinute(id, 4));
+    assert.equal((await mine()).requests_per_minute, 4);
+    assert.equal((await v()).status, 200);
+    assert.equal((await v()).status, 200);
     assert.equal((await v()).status, 429);
+    d.setPerMinute(id, null);
+    assert.equal((await mine()).requests_per_minute, 2);
   } finally { srv.close(); d.close(); }
+});
+
+test('an older database gains the rate limit column, and the limit command sets it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ev-limit-'));
+  const file = path.join(dir, 'verifier.db');
+  try {
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, key_prefix TEXT NOT NULL,
+      balance_micro INTEGER NOT NULL DEFAULT 0, calls_paid INTEGER NOT NULL DEFAULT 0, calls_free INTEGER NOT NULL DEFAULT 0, created_ip TEXT, created_at TEXT NOT NULL);
+      INSERT INTO accounts (email, key_hash, key_prefix, balance_micro, created_at) VALUES
+      ('one@acme.test', 'h1', 'ev_1', 100000, '2026-12-10'), ('two@acme.test', 'h2', 'ev_2', 5, '2026-12-10'), ('two@acme.test', 'h3', 'ev_3', 7, '2026-12-11')`);
+    old.close();
+    const run = (...args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/limit.js', ...args], { env: { ...process.env, DB_PATH: file }, encoding: 'utf8' });
+    assert.match(run('One@acme.test', '10000').stdout, /one@acme\.test {2}10000 a minute/);
+    assert.match(run().stdout, /own limit: 1\n {2}1 {2}one@acme\.test/);
+    const shared = run('two@acme.test', '500');
+    assert.equal(shared.status, 1);
+    assert.match(shared.stderr, /2 accounts\. Use the id/);
+    assert.equal(run('3', '500').status, 0);
+    for (const bad of [['1'], ['1', '0'], ['1', '-5'], ['1', '1.5'], ['1', 'lots'], ['99', '10'], ['nobody@acme.test', '10']]) assert.equal(run(...bad).status, 1, bad.join(' '));
+    const d = openDb(file);
+    assert.deepEqual([1, 2, 3].map((id) => d.accountById(id).per_minute), [10000, null, 500]);
+    assert.deepEqual([1, 2, 3].map((id) => d.accountById(id).balance_micro), [100000, 5, 7]);
+    d.close();
+    assert.match(run('1', 'default').stdout, /default \(120 a minute\)/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

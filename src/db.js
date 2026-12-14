@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   calls_paid INTEGER NOT NULL DEFAULT 0,
   calls_free INTEGER NOT NULL DEFAULT 0,
   created_ip TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  per_minute INTEGER -- this account's own rate limit; null means the default
 );
 CREATE INDEX IF NOT EXISTS accounts_email ON accounts(email);
 
@@ -127,11 +128,18 @@ export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  // Databases made before accounts could have their own rate limit.
+  if (!db.prepare('PRAGMA table_info(accounts)').all().some((c) => c.name === 'per_minute')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN per_minute INTEGER');
+  }
 
   const q = {
     insertAccount: db.prepare('INSERT INTO accounts (email, key_hash, key_prefix, balance_micro, created_ip, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     accountByHash: db.prepare('SELECT * FROM accounts WHERE key_hash = ?'),
     accountById: db.prepare('SELECT * FROM accounts WHERE id = ?'),
+    accountsByEmail: db.prepare('SELECT * FROM accounts WHERE email = ? ORDER BY id'),
+    ownLimits: db.prepare('SELECT * FROM accounts WHERE per_minute IS NOT NULL ORDER BY id'),
+    setPerMinute: db.prepare('UPDATE accounts SET per_minute = ? WHERE id = ?'),
     grantedEmail: db.prepare("SELECT 1 FROM ledger l JOIN accounts a ON a.id = l.account_id WHERE a.email = ? AND l.kind = 'starting_credit' LIMIT 1"),
     insertLedger: db.prepare('INSERT INTO ledger (account_id, kind, amount_micro, ref, created_at) VALUES (?, ?, ?, ?, ?)'),
     credit: db.prepare('UPDATE accounts SET balance_micro = balance_micro + ? WHERE id = ?'),
@@ -186,6 +194,10 @@ export function openDb(file) {
     },
     accountByKeyHash: (hash) => q.accountByHash.get(hash) || null,
     accountById: (id) => q.accountById.get(id) || null,
+    accountsByEmail: (email) => q.accountsByEmail.all(email),
+    /** Accounts with their own rate limit, and how to set one (null: back to the default). */
+    ownLimits: () => q.ownLimits.all(),
+    setPerMinute: (id, perMinute) => q.setPerMinute.run(perMinute, id).changes === 1,
 
     /** Charge one paid call; false when the balance cannot cover it. */
     debit: (accountId, micro) => q.debit.run(micro, accountId, micro).changes === 1,

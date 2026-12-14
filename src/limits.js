@@ -27,14 +27,14 @@ export class KeyedSemaphore {
   }
 }
 
-/** Fixed-window counter: `allow(key)` is false once `limit` hits land inside `windowMs`. */
+/** Fixed-window counter: `allow(key)` is false once `limit` hits land inside `windowMs`. A call may bring its own limit. */
 export class RateLimiter {
   constructor(limit, windowMs) { this.limit = limit; this.windowMs = windowMs; this.map = new Map(); }
-  allow(key, now = Date.now()) {
+  allow(key, now = Date.now(), limit = this.limit) {
     let e = this.map.get(key);
     if (!e || now - e.start >= this.windowMs) { e = { start: now, count: 0 }; this.map.set(key, e); }
     if (this.map.size > 50000) this.sweep(now);
-    if (e.count >= this.limit) return { ok: false, retryAfter: Math.ceil((e.start + this.windowMs - now) / 1000) };
+    if (e.count >= limit) return { ok: false, retryAfter: Math.ceil((e.start + this.windowMs - now) / 1000) };
     e.count++;
     return { ok: true };
   }

@@ -187,9 +187,9 @@ export function docs(config) {
 <pre><code>{ "api_key": "ev_…", "key_prefix": "ev_AbCdEfG", "email": "you@company.com", "balance_usd": ${(config.startingCreditMicro / 1e6)} }</code></pre>
 
 <h2 id="account">Account</h2>
-<p><code>GET /v1/account</code>, free. Answers <code>200</code> with the balance for a valid key and <code>401 {"error":"invalid_api_key"}</code> for any other.</p>
+<p><code>GET /v1/account</code>, free. Answers <code>200</code> with the balance and rate limit for a valid key and <code>401 {"error":"invalid_api_key"}</code> for any other.</p>
 <pre><code>{ "email": "you@company.com", "key_prefix": "ev_AbCdEfG", "balance_usd": 0.09999, "calls_paid": 1, "calls_free": 0,
-  "prices": { "verify_usd": 0.00001, "verify_contact_usd": 0 } }</code></pre>
+  "requests_per_minute": ${config.perKeyPerMinute}, "prices": { "verify_usd": 0.00001, "verify_contact_usd": 0 } }</code></pre>
 
 <h2 id="verify">Verify an email: $0.00001</h2>
 <p><code>GET /v1/verify?email=…</code> (or <code>POST /v1/verify</code> with a JSON body). Charged only when the answer is a verdict; <code>unknown</code> is free.</p>
@@ -375,7 +375,7 @@ mail server again by ourselves, so repeat the call after that many seconds.
 
 ## Other endpoints
 
-- \`GET /v1/account\`: balance and usage (free). 401 for an invalid key.
+- \`GET /v1/account\`: balance, usage and rate limit (free). 401 for an invalid key.
 - \`POST /v1/topup\` {"amount_usd": 5}: card checkout link to add credit. Sold in $${config.topupStepUsd} steps (${stepChecks(config)} checks each), up to $${config.maxTopupUsd}.
 
 ## Errors
@@ -458,7 +458,7 @@ export function openapi(config) {
         },
       },
       '/v1/account': {
-        get: { operationId: 'getAccount', summary: 'Balance and usage (free)', responses: { 200: { description: 'The account.' }, 401: errors[401] } },
+        get: { operationId: 'getAccount', summary: 'Balance, usage and rate limit (free)', responses: { 200: { description: 'The account.' }, 401: errors[401] } },
       },
       '/v1/verify': {
         get: {

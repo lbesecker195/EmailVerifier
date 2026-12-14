@@ -9,6 +9,7 @@
     "start": "node --disable-warning=ExperimentalWarning server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "limit": "node --disable-warning=ExperimentalWarning scripts/limit.js",
     "stats": "node --disable-warning=ExperimentalWarning scripts/stats.js",
     "bench": "node --disable-warning=ExperimentalWarning bench/run.js",
     "compare": "node --disable-warning=ExperimentalWarning bench/compare.js"
