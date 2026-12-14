@@ -262,7 +262,7 @@ test('an older database gains the rate limit column, and the limit command sets 
     assert.deepEqual([1, 2, 3].map((id) => d.accountById(id).per_minute), [10000, null, 500]);
     assert.deepEqual([1, 2, 3].map((id) => d.accountById(id).balance_micro), [100000, 5, 7]);
     d.close();
-    assert.match(run('1', 'default').stdout, /default \(120 a minute\)/);
+    assert.match(run('1', 'default').stdout, /default \(1000 a minute\)/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
