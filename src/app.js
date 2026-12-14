@@ -47,9 +47,13 @@ export function createApp({ config, db, verifier, stripe, analytics, clock = () 
     return account;
   }
 
+  // An account can have its own limit (scripts/limit.js); the rest share the default.
+  const perMinute = (account) => account.per_minute || config.perKeyPerMinute;
+
   function limit(account) {
-    const r = perKey.allow(`acct:${account.id}`);
-    if (!r.ok) throw new HttpError(429, 'rate_limited', `Over ${config.perKeyPerMinute} requests a minute for this key.`, { retry_after: r.retryAfter });
+    const max = perMinute(account);
+    const r = perKey.allow(`acct:${account.id}`, Date.now(), max);
+    if (!r.ok) throw new HttpError(429, 'rate_limited', `Over ${max} requests a minute for this key.`, { retry_after: r.retryAfter });
   }
 
   function str(params, name) {
@@ -96,6 +100,7 @@ export function createApp({ config, db, verifier, stripe, analytics, clock = () 
       balance_usd: usd(acct.balance_micro),
       calls_paid: acct.calls_paid,
       calls_free: acct.calls_free,
+      requests_per_minute: perMinute(acct),
       prices: { verify_usd: price, verify_contact_usd: 0 },
       created_at: acct.created_at,
     }];
