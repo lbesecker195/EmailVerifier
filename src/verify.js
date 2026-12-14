@@ -13,6 +13,9 @@ const RETRYABLE = new Set(['greylisted', 'temporary_failure', 'catch_all_unclear
 const RETRY_PARALLEL = 3;
 const MAX_PENDING_RETRIES = 10000;
 
+/** Microsoft 365 and Outlook.com: acme-com.mail.protection.outlook.com, acme-com.l-v1.mx.microsoft, ... */
+const isMicrosoft = (host) => /(^|\.)(outlook\.com|office365\.us|mx\.microsoft)$/i.test(host);
+
 export const EXPLAIN = {
   deliverable: 'The receiving server confirmed this mailbox exists. Safe to send.',
   undeliverable: 'This address cannot receive mail. Do not send; it would bounce.',
@@ -30,6 +33,12 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
   const dns = resolver || new Resolver({ timeout: 3000, tries: 2 });
   const global = new Semaphore(config.smtpConcurrency);
   const perHost = new KeyedSemaphore(config.smtpPerDomain);
+  const microsoft = new Semaphore(config.smtpMicrosoft);
+  // Microsoft's own queue comes first, so a check waiting in it takes no place from anyone else.
+  const inTurn = (host, fn) => {
+    const next = () => global.run(() => perHost.run(host, fn));
+    return isMicrosoft(host) ? microsoft.run(next) : next();
+  };
   const mxCache = new Map();
 
   async function lookupMx(domain) {
@@ -67,7 +76,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
 
   /** Hold a conversation with one host, encrypted only if it wants that. Adds each one held to `talks`. */
   async function ask(host, rcpt, talks, catchAllCheck) {
-    const once = (encrypt) => global.run(() => perHost.run(host, async () => {
+    const once = (encrypt) => inTurn(host, async () => {
       const started = performance.now();
       const r = await probe({
         host, port: config.smtpPort, helo: config.heloName, mailFrom: config.mailFrom,
@@ -76,7 +85,7 @@ export function createVerifier({ config, db, resolver, probe = smtpProbe, clock 
       const held = { ...r, host, ms: Math.round(performance.now() - started) };
       talks.push(held);
       return held;
-    }));
+    });
     const encrypt = config.smtpTls === 'always' || wantsTls.has(host);
     const r = await once(encrypt);
     if (encrypt || !worthEncrypting(r)) return r;

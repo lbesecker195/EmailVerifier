@@ -40,6 +40,9 @@ A server that says "try later" is asked again in the background after 2, 10 and 
 Checks are held unencrypted unless the mail server wants otherwise, which halves the time one takes.
 `SMTP_TLS=always` encrypts whenever it can; `npm run compare` shows whether answers differ.
 
+How many checks run at once is set by `SMTP_CONCURRENCY` (10 in all), `SMTP_PER_DOMAIN` (2 per mail
+server) and `SMTP_MICROSOFT` (100 across all of Microsoft's servers, which have a name per customer).
+
 ## Measuring it
 
 ```bash

@@ -26,6 +26,8 @@ export function loadConfig(env = process.env) {
     smtpConnectTimeoutMs: Number(env.SMTP_CONNECT_TIMEOUT_MS || 5000),
     smtpConcurrency: Number(env.SMTP_CONCURRENCY || 10),
     smtpPerDomain: Number(env.SMTP_PER_DOMAIN || 2),
+    // Microsoft gives each customer domain its own server name, so all of its servers share this one.
+    smtpMicrosoft: Number(env.SMTP_MICROSOFT || 100),
     // When a mail server says "try later", how many seconds until each background retry. Empty: none.
     retryDelaysSec: (env.RETRY_DELAYS_SEC ?? '120,600,1800').split(',').map(Number).filter((n) => n > 0),
 

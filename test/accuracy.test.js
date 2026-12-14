@@ -292,3 +292,31 @@ test('a server that refuses us either way is not remembered, and an encrypted fa
   assert.deepEqual(await run({ stage: 'done', catchAll: null, ...parseReply(['550 5.7.1 Client host blocked']) }), ['smtp_blocked', 'smtp_blocked']);
   assert.deepEqual(await run({ stage: 'ehlo', code: 0, text: 'ECONNRESET' }), ['smtp_blocked', 'smtp_blocked']);
 });
+
+test('all of Microsoft shares one cap, and its queue holds up nobody else', async () => {
+  const micro = ['acme-com.mail.protection.outlook.com', 'b-com.l-v1.mx.microsoft', 'c-gov.mail.protection.office365.us', 'hotmail-com.olc.protection.outlook.com'];
+  const others = ['mx.notoutlook.com', 'outlook.com.evil.test', 'mx1.other.test'];
+  const hosts = [...micro, ...others];
+  const db = openDb(':memory:');
+  const open = { micro: 0, other: 0 };
+  const most = { micro: 0, other: 0 };
+  const finished = [];
+  const probe = async ({ host }) => {
+    const kind = micro.includes(host) ? 'micro' : 'other';
+    most[kind] = Math.max(most[kind], ++open[kind]);
+    await new Promise((r) => setTimeout(r, 15));
+    open[kind]--;
+    finished.push(kind);
+    return { stage: 'done', code: 250, enhanced: '2.1.5', text: 'ok', catchAll: false, tls: false };
+  };
+  const resolver = { resolveMx: async (d) => [{ exchange: hosts[Number(d.split('.')[0].slice(1))], priority: 1 }] };
+  // Six places in all, three for Microsoft; its 40 checks arrive before the other 9.
+  const verifier = createVerifier({ config: baseConfig({ smtpConcurrency: 6, smtpPerDomain: 5, smtpMicrosoft: 3 }), db, resolver, probe });
+  const ask = (n, pick) => Array.from({ length: n }, (_, i) => verifier.verify(`u${i}@d${pick(i)}.test`));
+  const answers = await Promise.all([...ask(40, (i) => i % micro.length), ...ask(9, (i) => micro.length + (i % others.length))]);
+  db.close();
+  assert.ok(answers.every((a) => a.result === 'deliverable'));
+  assert.equal(most.micro, 3);
+  assert.ok(most.other >= 3, `at most ${most.other} others at once`);
+  assert.ok(finished.lastIndexOf('other') < 25, `others finished by ${finished.lastIndexOf('other')}`);
+});
